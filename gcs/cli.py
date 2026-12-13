@@ -59,7 +59,7 @@ def main(argv=None):
         from .meta import as_markdown, posts
         from .pipeline import load_job
         job, cfg = load_job(a.job)
-        print(as_markdown(posts(job, cfg), cfg["accounts"]))
+        print(as_markdown(posts(job, cfg), cfg["accounts"], cfg["locale"]))
     elif a.cmd == "approve":
         from .pipeline import approve
         st = approve(a.job)

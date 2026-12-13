@@ -230,3 +230,10 @@ def test_make_from_stems_end_to_end(tmp_path, monkeypatch):
     for f in rep["files"].values():
         assert Path(f).exists()
     assert rep["final_loudness"]["integrated"] == pytest.approx(-14, abs=1.0)
+
+
+def test_example_edit_file_loads_by_relative_path():
+    job = {"edit": "keyframed-edit.yaml", "_path": str(ROOT / "examples/stems-song.yaml")}
+    spec = reframe.load_spec(job)
+    assert [v.name for v in reframe.variants_of(spec)] == ["landscape", "vertical"]
+    assert reframe.check_views(spec, info(), 40.0) == []

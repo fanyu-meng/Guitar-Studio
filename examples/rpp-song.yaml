@@ -1,0 +1,20 @@
+# Song file for a REAPER project: backing track + your guitar take.
+#   gcs inspect examples/rpp-song.yaml     # check which track is the guitar
+#   gcs make examples/rpp-song.yaml
+song: 海阔天空
+artist: Beyond
+song_en: Boundless Oceans, Vast Skies
+artist_en: Beyond
+locale: zh                      # Chinese captions; publishes to Bilibili/小红书/视频号 too
+
+rpp: "~/Documents/REAPER Media/海阔天空/海阔天空.RPP"
+video: auto                     # newest video in the project folder (or a file name / path)
+
+caption:
+  title: "海阔天空 - Beyond｜吉他🎸solo"
+  body: "原谅我这一生不羁放纵爱自由"
+tags_extra: [Beyond, 黄家驹, 粤语经典, 老歌新弹]
+tags_extra_en: [Beyond, cantopop]
+
+# tracks: {guitar: ["^Lead Gtr$"]}   # if the guitar track is not detected by name
+# sync_offset: 5.30                  # video time (s) at which REAPER t=0 happens

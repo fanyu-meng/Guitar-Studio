@@ -33,6 +33,16 @@ def deep_merge(a: dict, b: dict) -> dict:
     return out
 
 
+LOCALES = ("en", "zh")
+
+
+def localized(value, locale: str):
+    """{en: ..., zh: ...} -> the entry for `locale` (falls back to en); anything else unchanged."""
+    if isinstance(value, dict) and value and set(value) <= set(LOCALES):
+        return value.get(locale, value.get("en"))
+    return value
+
+
 def load_job(job_path: str | Path) -> tuple[dict, dict]:
     job_path = Path(job_path)
     defaults = yaml.safe_load((REPO / "config" / "defaults.yaml").read_text(encoding="utf-8"))
@@ -42,6 +52,9 @@ def load_job(job_path: str | Path) -> tuple[dict, dict]:
     job = yaml.safe_load(job_path.read_text(encoding="utf-8"))
     job["_path"] = str(job_path.resolve())
     cfg = deep_merge(defaults, {k: v for k, v in job.items() if k in defaults and isinstance(v, dict)})
+    cfg["locale"] = job.get("locale") or cfg.get("locale") or "en"
+    if cfg["locale"] not in LOCALES:
+        raise SystemExit(f"locale must be one of {LOCALES}, not {cfg['locale']!r}")
     return job, cfg
 
 
@@ -296,7 +309,7 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     # ---- post texts + state --------------------------------------------------------
     posts = meta.posts(job, cfg)
     (out / "posts.json").write_text(json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "posts.md").write_text(meta.as_markdown(posts, cfg["accounts"]), encoding="utf-8")
+    (out / "posts.md").write_text(meta.as_markdown(posts, cfg["accounts"], cfg["locale"]), encoding="utf-8")
     report["files"] = {k: str(v) for k, v in files.items()}
     report["final_loudness"] = master.measure(files["landscape"]).__dict__
     report["elapsed_s"] = round(time.time() - t_start, 1)
@@ -348,7 +361,7 @@ def default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, f
     work = out / "work"
     vcfg = cfg["video"]
     song, artist = job["song"], job["artist"]
-    subtitle = vcfg["subtitle"].format(artist=artist, song=song)
+    subtitle = localized(vcfg["subtitle"], cfg["locale"]).format(artist=artist, song=song)
     fonts = vcfg.get("fonts") or {}
     variants = vcfg["variants"]
     lw, lh = variants["landscape"]

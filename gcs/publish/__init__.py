@@ -1,10 +1,23 @@
 """Publishing entry point. Refuses to run unless the render was approved."""
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
-from ..pipeline import check_approved, load_job, output_dir, project_dir
+from ..pipeline import check_approved, load_job, localized, output_dir, project_dir
+
+
+def uploader_class(name: str, pc: dict, builtin: dict):
+    """Built-in uploader, or your own: platforms.<name>.uploader: "my_module:MyUploader"
+    (a subclass of gcs.publish.platforms.Uploader, importable from your environment)."""
+    spec = pc.get("uploader")
+    if not spec:
+        if name not in builtin:
+            raise SystemExit(f"no uploader for platform {name!r}: set platforms.{name}.uploader")
+        return builtin[name]
+    mod, _, attr = spec.partition(":")
+    return getattr(importlib.import_module(mod), attr or "Uploader")
 
 
 def run(job_path, platforms=None, submit=False, check_only=False) -> int:
@@ -20,7 +33,11 @@ def run(job_path, platforms=None, submit=False, check_only=False) -> int:
     from .browser import connect
     from .platforms import UPLOADERS, AccountMismatch
 
-    order = platforms or cfg["platforms"]["order"]
+    order = platforms or localized(cfg["platforms"]["order"], cfg["locale"])
+    unknown = [n for n in order if not isinstance(cfg["platforms"].get(n), dict)]
+    if unknown:
+        raise SystemExit(f"unknown platform(s) {unknown}: add them under platforms: in your config")
+    classes = {n: uploader_class(n, cfg["platforms"][n], UPLOADERS) for n in order}
     pw, browser, ctx = connect(cfg["browser"])
     results, failed = {}, 0
     try:
@@ -32,7 +49,7 @@ def run(job_path, platforms=None, submit=False, check_only=False) -> int:
                 failed += 1
                 print(f"  -> {name}: {results[name]}")
                 continue
-            up = UPLOADERS[name](ctx, posts.get(name, {}),
+            up = classes[name](ctx, posts.get(name, {}),
                                  Path(files.get(pc["variant"], "")) if files else None,
                                  (out / pc["cover"]) if pc.get("cover") and (out / pc["cover"]).exists() else None,
                                  expected)

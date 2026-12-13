@@ -31,6 +31,9 @@ for the full picture. The owner writes in Chinese; reply in Chinese.
 - Publishing is outward-facing: never run `publish --submit` without the owner's OK
   for that specific video. `publish` refuses unapproved or changed files by design;
   don't work around it.
+- The owner's `config/local.yaml` sets `locale: zh`: Chinese titles, captions and hashtags
+  on all five platforms. Keep the owner's own title/body text (including `solo`) verbatim;
+  add English text only when the owner asks for bilingual posts.
 - Accounts live in `config/local.yaml` → `accounts` (git-ignored, never commit or push them). Abort on a mismatch, don't "fix" it.
 - **所有平台上传视频都不显示定位。** 在每个平台的发布页清除预选地点，关闭自动添加或展示位置，
   选择「不显示位置」或将地点留空。提交前核对预览和位置设置，自动发布也要核对。

@@ -1,5 +1,9 @@
 # Global defaults. Every key can be overridden per song in songs/<song>.yaml
-# under the same name (deep-merged).
+# under the same name (deep-merged), and per machine in config/local.yaml.
+
+# Language of titles, captions and hashtags, and the default platform list.
+# en: YouTube + Instagram.  zh: also Bilibili, 小红书 and 视频号 (WeChat Channels).
+locale: en
 
 reaper:
   # macOS app binary. -renderproject renders with the settings we write into a
@@ -48,8 +52,12 @@ video:
   variants:
     landscape: [1920, 1080]   # YouTube, Bilibili
     vertical: [1080, 1920]    # 小红书, 视频号, Instagram Reels
-  subtitle: "{artist} · 电吉他 Solo"
+  subtitle: {en: "{artist} · Electric Guitar Solo", zh: "{artist} · 电吉他 Solo"}
   fonts: {}              # {title: /path/font.ttc, text: /path/font.ttc} to override
+
+# Used when a song has no caption.title. {song} {artist} {song_en} {artist_en}
+caption:
+  title: {en: "{song} - {artist} | Guitar Solo 🎸", zh: "{song} - {artist}｜吉他🎸solo"}
 
 hashtags:
   base_zh: [电吉他, 电吉他solo, 摇滚]
@@ -63,7 +71,9 @@ accounts: {}
   # A platform without an account here is refused by `gcs publish`.
 
 platforms:
-  order: [bilibili, youtube, xiaohongshu, channels, instagram]
+  order:
+    en: [youtube, instagram]
+    zh: [bilibili, youtube, xiaohongshu, channels, instagram]
   bilibili:   {variant: landscape, cover: cover_16x9.jpg, zone: 音乐区/演奏}
   youtube:    {variant: landscape, cover: cover_16x9.jpg, visibility: public}
   xiaohongshu: {variant: vertical, cover: cover_3x4.jpg}

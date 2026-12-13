@@ -1,9 +1,28 @@
 [project]
 name = "guitar-cover-studio"
 version = "0.1.0"
-description = "REAPER project + phone video -> synced, faded, mastered, titled guitar videos, published to 5 platforms"
+description = "Turn a DAW guitar recording (REAPER or stems) and a phone video into synced, loudness-normalized, titled 16:9 and 9:16 cover videos, and publish them"
+readme = "README.md"
+license = {text = "MIT"}
+keywords = ["guitar", "reaper", "ffmpeg", "video-editing", "audio-video-sync", "loudness-normalization",
+            "hdr-to-sdr", "youtube-shorts", "instagram-reels", "bilibili", "cover-video", "music-production"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Multimedia :: Video :: Conversion",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: English",
+    "Natural Language :: Chinese (Simplified)",
+]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "pyyaml>=6", "pillow>=10"]
+
+[project.urls]
+Homepage = "https://github.com/fanyu-meng/Guitar-Studio"
+Issues = "https://github.com/fanyu-meng/Guitar-Studio/issues"
 
 [project.optional-dependencies]
 publish = ["playwright>=1.45"]

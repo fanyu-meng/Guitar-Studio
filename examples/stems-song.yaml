@@ -1,0 +1,22 @@
+# Minimal song file for any DAW (Logic, Ableton, Cubase, GarageBand, ...).
+# Export two stems that start at the same moment, put them next to this file
+# with your phone video, then:   gcs make examples/stems-song.yaml
+song: Hotel California
+artist: Eagles
+locale: en                      # titles, captions and hashtags in English
+
+stems:
+  guitar: guitar.wav            # your part, with all effects printed
+  backing: backing.wav          # everything else (add more keys for more stems)
+video: IMG_1234.MOV             # the phone video (it must hear your guitar for auto-sync)
+
+caption:
+  title: "Hotel California - Eagles | Guitar Solo Cover 🎸"   # optional
+  body: "Outro solo on a Telecaster."
+tags_extra_en: [hotelcalifornia, classicrock, telecaster, guitarcover]
+
+# Optional:
+# fade: {mode: curve, points: [[180, 0], [186, -12], [190, -inf]]}   # hand-drawn guitar fade
+# timeline: {end: fade, tail: 0.8}
+# sync_check: spectrum          # second, independent sync measurement; stops if they disagree
+# edit: keyframed-edit.yaml     # multi-camera-style crops, see examples/keyframed-edit.yaml

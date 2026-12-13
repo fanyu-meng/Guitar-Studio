@@ -127,7 +127,7 @@ def test_posts_limits():
            "caption": {"title": "黄昏 - 周传雄｜吉他🎸solo", "body": "暴露年龄的歌"},
            "tags_extra": ["暴露年龄", "华语 经典"]}
     cfg = {"hashtags": {"base_zh": ["电吉他", "电吉他solo", "摇滚"], "base_en": ["electricguitar"]},
-           "platforms": {"bilibili": {}, "youtube": {}}}
+           "platforms": {"bilibili": {}, "youtube": {}}, "locale": "zh"}
     p = meta.posts(job, cfg)
     assert p["xiaohongshu"]["topics"][:5] == ["电吉他", "电吉他solo", "摇滚", "周传雄", "黄昏"]
     assert "华语经典" in p["xiaohongshu"]["topics"]             # spaces stripped
@@ -136,3 +136,46 @@ def test_posts_limits():
     assert len(p["bilibili"]["tags"]) <= 10
     assert len(p["youtube"]["title"]) <= 100
     assert p["instagram"]["caption"].count("#") <= 30
+
+
+def test_posts_english_locale_without_caption():
+    job = {"song": "Hotel California", "artist": "Eagles", "tags_extra_en": ["classic rock"]}
+    cfg = {"hashtags": {"base_zh": ["电吉他"], "base_en": ["electricguitar", "guitarsolo"]},
+           "platforms": {"bilibili": {}, "youtube": {}}, "locale": "en",
+           "caption": {"title": {"en": "{song} - {artist} | Guitar Solo", "zh": "{song}｜吉他"}}}
+    p = meta.posts(job, cfg)
+    assert p["youtube"]["title"] == "Hotel California - Eagles | Guitar Solo"
+    assert "电吉他" not in p["youtube"]["tags"] and "HotelCalifornia" in p["youtube"]["tags"]
+    assert "#electricguitar" in p["instagram"]["caption"] and "电吉他" not in p["instagram"]["caption"]
+    md = meta.as_markdown(p, {"youtube": "me"}, "en")
+    assert md.startswith("# Post text per platform") and "(account: me)" in md
+
+
+def test_localized_defaults(tmp_path):
+    from gcs import pipeline
+    song = tmp_path / "s.yaml"
+    song.write_text("song: A\nartist: B\nrpp: x.RPP\n", encoding="utf-8")
+    job, cfg = pipeline.load_job(song)
+    assert cfg["locale"] in ("en", "zh")
+    assert pipeline.localized(cfg["platforms"]["order"], "en") == ["youtube", "instagram"]
+    assert "电吉他" in pipeline.localized(cfg["video"]["subtitle"], "zh")
+    song.write_text("song: A\nartist: B\nrpp: x.RPP\nlocale: fr\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        pipeline.load_job(song)
+
+
+def test_custom_platform_gets_generic_post_and_uploader(tmp_path, monkeypatch):
+    from gcs.publish import uploader_class
+    job = {"song": "Song", "artist": "Band", "caption": {"title": "Song - Band", "body": "hi"}}
+    cfg = {"hashtags": {"base_zh": [], "base_en": ["guitar"]}, "locale": "en",
+           "platforms": {"order": {"en": ["tiktok"]}, "bilibili": {}, "youtube": {},
+                         "tiktok": {"variant": "9x16", "uploader": "my_up:TikTok", "max_tags": 3}}}
+    p = meta.posts(job, cfg)
+    assert p["tiktok"]["title"] == "Song - Band" and p["tiktok"]["tags"][0] == "guitar"
+    assert "order" not in p
+    (tmp_path / "my_up.py").write_text("class TikTok:\n    name = 'tiktok'\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert uploader_class("tiktok", cfg["platforms"]["tiktok"], {}).__name__ == "TikTok"
+    assert uploader_class("youtube", {}, {"youtube": int}) is int
+    with pytest.raises(SystemExit):
+        uploader_class("myspace", {}, {})

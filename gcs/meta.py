@@ -26,10 +26,9 @@ def hashtags(job: dict, cfg: dict) -> dict[str, list[str]]:
     zh = _dedupe([*cfg["hashtags"]["base_zh"], artist, song, *job.get("tags_extra", []),
                   *cfg["hashtags"].get("fun_zh", [])])
     en_base = [*cfg["hashtags"]["base_en"]]
-    if job.get("artist_en"):
-        en_base.append(job["artist_en"])
-    if job.get("song_en"):
-        en_base.append(job["song_en"])
+    # English names; for English-language songs the original names already are
+    en_base.append(job.get("artist_en") or (job["artist"] if cfg.get("locale", "en") == "en" else ""))
+    en_base.append(job.get("song_en") or (job["song"] if cfg.get("locale", "en") == "en" else ""))
     en = _dedupe([*en_base, *job.get("tags_extra_en", []), *cfg["hashtags"].get("fun_en", [])])
     return {"zh": [_tagify(t) for t in zh], "en": [_tagify(t) for t in en]}
 
@@ -38,13 +37,30 @@ def _hash_line(tags):
     return " ".join(f"#{t}" for t in tags)
 
 
+def _localized(value, locale):
+    if isinstance(value, dict) and value and set(value) <= {"en", "zh"}:
+        return value.get(locale, value.get("en"))
+    return value
+
+
+def caption_title(job: dict, cfg: dict) -> str:
+    cap = job.get("caption") or {}
+    if cap.get("title"):
+        return cap["title"].strip()
+    tpl = _localized((cfg.get("caption") or {}).get("title"), cfg.get("locale", "en")) or "{song} - {artist}"
+    return tpl.format(song=job["song"], artist=job["artist"], song_en=job.get("song_en", job["song"]),
+                      artist_en=job.get("artist_en", job["artist"])).strip()
+
+
 def posts(job: dict, cfg: dict) -> dict[str, dict]:
-    cap = job["caption"]
-    title, body = cap["title"].strip(), cap.get("body", "").strip()
+    locale = cfg.get("locale", "en")
+    cap = job.get("caption") or {}
+    title, body = caption_title(job, cfg), cap.get("body", "").strip()
     tags = hashtags(job, cfg)
     zh, en = tags["zh"], tags["en"]
     yt_title_extra = job.get("youtube_title_suffix") or (
-        f" | {job['song_en']} - {job.get('artist_en', '')} Guitar Solo" if job.get("song_en") else "")
+        f" | {job['song_en']} - {job.get('artist_en', '')} Guitar Solo"
+        if job.get("song_en") and locale == "zh" else "")
     out = {}
 
     # 小红书: title <= 20 chars, <= 10 topics
@@ -67,7 +83,7 @@ def posts(job: dict, cfg: dict) -> dict[str, dict]:
         "zone": cfg["platforms"]["bilibili"].get("zone", "音乐区/演奏"),
     }
     # YouTube: title <= 100, first 3 hashtags in the description show above title
-    yt_tags = _dedupe([*zh[:6], *en])
+    yt_tags = _dedupe([*zh[:6], *en]) if locale == "zh" else en
     yt_title = (title + yt_title_extra).strip()
     if len(yt_title) > 100:
         yt_title = title[:100]
@@ -75,17 +91,25 @@ def posts(job: dict, cfg: dict) -> dict[str, dict]:
         "title": yt_title,
         "description": "\n".join([
             *filter(None, [title, body, job.get("description_en", "")]), "",
-            _hash_line([*en[:2], *zh[:1]]),
-            _hash_line(zh[1:8] + en[2:8]),
+            _hash_line([*en[:2], *zh[:1]] if locale == "zh" else en[:3]),
+            _hash_line(zh[1:8] + en[2:8] if locale == "zh" else en[3:12]),
         ]),
         "tags": _trim_yt_tags(yt_tags),
         "visibility": cfg["platforms"]["youtube"].get("visibility", "public"),
     }
     # Instagram: caption <= 2200 chars, <= 30 hashtags
-    ig = _dedupe([*en[:12], *zh[:10]])[:30]
+    ig = (_dedupe([*en[:12], *zh[:10]]) if locale == "zh" else en)[:30]
     out["instagram"] = {
         "caption": f"{title}\n{body}\n{job.get('description_en', '')}\n.\n{_hash_line(ig)}".replace("\n\n", "\n"),
     }
+    # Any other platform in the config (e.g. your own uploader): a generic post
+    tags_all = zh if locale == "zh" else en
+    for name, pc in (cfg.get("platforms") or {}).items():
+        if name != "order" and isinstance(pc, dict) and name not in out:
+            n = int(pc.get("max_tags", 10))
+            out[name] = {"title": title[:int(pc.get("max_title", 100))],
+                         "description": f"{body}\n\n{_hash_line(tags_all[:n])}".strip(),
+                         "tags": tags_all[:n]}
     return out
 
 
@@ -100,12 +124,13 @@ def _trim_yt_tags(tags, limit=480):
     return out
 
 
-def as_markdown(p: dict[str, dict], accounts: dict) -> str:
-    names = {"xiaohongshu": "小红书", "channels": "视频号", "bilibili": "哔哩哔哩",
-             "youtube": "YouTube", "instagram": "Instagram"}
-    lines = ["# 各平台发布文案", ""]
+def as_markdown(p: dict[str, dict], accounts: dict, locale: str = "en") -> str:
+    zh = locale == "zh"
+    names = {"xiaohongshu": "小红书" if zh else "Xiaohongshu (RED)", "channels": "视频号" if zh else "WeChat Channels",
+             "bilibili": "哔哩哔哩" if zh else "Bilibili", "youtube": "YouTube", "instagram": "Instagram"}
+    lines = ["# 各平台发布文案" if zh else "# Post text per platform", ""]
     for k, v in p.items():
-        lines.append(f"## {names.get(k, k)}  (账号: {accounts.get(k, '?')})")
+        lines.append(f"## {names.get(k, k)}  ({'账号' if zh else 'account'}: {accounts.get(k, '?')})")
         for f, val in v.items():
             if isinstance(val, list):
                 val = " ".join(f"#{x}" for x in val) if f in ("topics",) else ", ".join(val)
