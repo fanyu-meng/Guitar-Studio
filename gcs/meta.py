@@ -1,0 +1,114 @@
+"""Per-platform post text: title, description, hashtags, within each platform's limits."""
+from __future__ import annotations
+
+import re
+
+
+def _dedupe(seq):
+    seen, out = set(), []
+    for s in seq:
+        s = str(s).strip().lstrip("#").strip()
+        k = s.lower().replace(" ", "")
+        if s and k not in seen:
+            seen.add(k)
+            out.append(s)
+    return out
+
+
+def _tagify(s: str) -> str:
+    """Hashtags can't contain spaces/punctuation on most platforms."""
+    return re.sub(r"[\s·•,，.。!！?？/\\|｜\-–—'\"()（）]+", "", s)
+
+
+def hashtags(job: dict, cfg: dict) -> dict[str, list[str]]:
+    """Return {'zh': [...], 'en': [...]} hashtag lists (without '#')."""
+    song, artist = job["song"], job["artist"]
+    zh = _dedupe([*cfg["hashtags"]["base_zh"], artist, song, *job.get("tags_extra", []),
+                  *cfg["hashtags"].get("fun_zh", [])])
+    en_base = [*cfg["hashtags"]["base_en"]]
+    if job.get("artist_en"):
+        en_base.append(job["artist_en"])
+    if job.get("song_en"):
+        en_base.append(job["song_en"])
+    en = _dedupe([*en_base, *job.get("tags_extra_en", []), *cfg["hashtags"].get("fun_en", [])])
+    return {"zh": [_tagify(t) for t in zh], "en": [_tagify(t) for t in en]}
+
+
+def _hash_line(tags):
+    return " ".join(f"#{t}" for t in tags)
+
+
+def posts(job: dict, cfg: dict) -> dict[str, dict]:
+    cap = job["caption"]
+    title, body = cap["title"].strip(), cap.get("body", "").strip()
+    tags = hashtags(job, cfg)
+    zh, en = tags["zh"], tags["en"]
+    yt_title_extra = job.get("youtube_title_suffix") or (
+        f" | {job['song_en']} - {job.get('artist_en', '')} Guitar Solo" if job.get("song_en") else "")
+    out = {}
+
+    # 小红书: title <= 20 chars, <= 10 topics
+    out["xiaohongshu"] = {
+        "title": title[:20],
+        "body": body,
+        "topics": zh[:10],
+    }
+    # 视频号: description with inline #topics, short title 6-16 chars
+    short = job.get("short_title") or re.sub(r"[^\w一-鿿 ]", " ", f"{job['song']} {job['artist']} 吉他solo")
+    out["channels"] = {
+        "short_title": re.sub(r"\s+", " ", short).strip()[:16],
+        "description": f"{title}\n{body}\n\n{_hash_line(zh[:10])}".strip(),
+    }
+    # Bilibili: title <= 80, tags <= 10 (each <= 20 chars), 演奏 zone
+    out["bilibili"] = {
+        "title": title[:80],
+        "description": f"{body}\n\n{_hash_line(zh[:8])}".strip(),
+        "tags": [t[:20] for t in zh[:10]],
+        "zone": cfg["platforms"]["bilibili"].get("zone", "音乐区/演奏"),
+    }
+    # YouTube: title <= 100, first 3 hashtags in the description show above title
+    yt_tags = _dedupe([*zh[:6], *en])
+    yt_title = (title + yt_title_extra).strip()
+    if len(yt_title) > 100:
+        yt_title = title[:100]
+    out["youtube"] = {
+        "title": yt_title,
+        "description": "\n".join([
+            *filter(None, [title, body, job.get("description_en", "")]), "",
+            _hash_line([*en[:2], *zh[:1]]),
+            _hash_line(zh[1:8] + en[2:8]),
+        ]),
+        "tags": _trim_yt_tags(yt_tags),
+        "visibility": cfg["platforms"]["youtube"].get("visibility", "public"),
+    }
+    # Instagram: caption <= 2200 chars, <= 30 hashtags
+    ig = _dedupe([*en[:12], *zh[:10]])[:30]
+    out["instagram"] = {
+        "caption": f"{title}\n{body}\n{job.get('description_en', '')}\n.\n{_hash_line(ig)}".replace("\n\n", "\n"),
+    }
+    return out
+
+
+def _trim_yt_tags(tags, limit=480):
+    out, n = [], 0
+    for t in tags:
+        add = len(t) + (2 if " " in t else 0) + 1
+        if n + add > limit:
+            break
+        out.append(t)
+        n += add
+    return out
+
+
+def as_markdown(p: dict[str, dict], accounts: dict) -> str:
+    names = {"xiaohongshu": "小红书", "channels": "视频号", "bilibili": "哔哩哔哩",
+             "youtube": "YouTube", "instagram": "Instagram"}
+    lines = ["# 各平台发布文案", ""]
+    for k, v in p.items():
+        lines.append(f"## {names.get(k, k)}  (账号: {accounts.get(k, '?')})")
+        for f, val in v.items():
+            if isinstance(val, list):
+                val = " ".join(f"#{x}" for x in val) if f in ("topics",) else ", ".join(val)
+            lines.append(f"**{f}**:\n```\n{val}\n```")
+        lines.append("")
+    return "\n".join(lines)

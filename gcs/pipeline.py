@@ -1,0 +1,324 @@
+"""End-to-end: RPP + phone video -> synced, faded, mastered, titled videos."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import yaml
+from PIL import Image
+
+from . import audio, master, meta, rpp, sync, titles, video
+
+REPO = Path(__file__).resolve().parent.parent
+VIDEO_EXT = (".mov", ".mp4", ".m4v")
+
+
+# --------------------------------------------------------------------------
+# config
+# --------------------------------------------------------------------------
+
+def deep_merge(a: dict, b: dict) -> dict:
+    out = copy.deepcopy(a)
+    for k, v in (b or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_job(job_path: str | Path) -> tuple[dict, dict]:
+    job_path = Path(job_path)
+    defaults = yaml.safe_load((REPO / "config" / "defaults.yaml").read_text(encoding="utf-8"))
+    local = REPO / "config" / "local.yaml"          # machine-specific, git-ignored
+    if local.exists():
+        defaults = deep_merge(defaults, yaml.safe_load(local.read_text(encoding="utf-8")) or {})
+    job = yaml.safe_load(job_path.read_text(encoding="utf-8"))
+    job["_path"] = str(job_path.resolve())
+    cfg = deep_merge(defaults, {k: v for k, v in job.items() if k in defaults and isinstance(v, dict)})
+    return job, cfg
+
+
+def resolve_video(job: dict, project_dir: Path) -> Path:
+    v = job.get("video", "auto")
+    if v and v != "auto":
+        p = Path(v).expanduser()
+        if p.is_absolute():
+            return p
+        for d in [project_dir, Path("~/Downloads").expanduser(), Path("~/Movies").expanduser(),
+                  Path("~/Desktop").expanduser(), Path(job["_path"]).parent]:
+            if (d / v).exists():
+                return d / v
+        raise FileNotFoundError(f"video {v!r} not found in project folder / Downloads / Movies / Desktop")
+    vids = [p for p in project_dir.iterdir() if p.suffix.lower() in VIDEO_EXT]
+    if not vids:
+        raise FileNotFoundError(f"no video file in {project_dir}")
+    return max(vids, key=lambda p: p.stat().st_mtime)
+
+
+def output_dir(job: dict, project_dir: Path) -> Path:
+    o = job.get("output")
+    d = Path(o).expanduser() if o else project_dir / "export"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def log(msg: str):
+    print(f"[gcs] {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------
+# REAPER rendering
+# --------------------------------------------------------------------------
+
+def reaper_render(project: rpp.Project, cfg: dict, out_dir: Path, guitar, fade: audio.Fade | None,
+                  apply_fade_to_guitar: bool) -> Path:
+    binary = Path(cfg["reaper"]["binary"])
+    if not binary.exists():
+        raise FileNotFoundError(f"REAPER not found at {binary}")
+    name = "gcs_mix"
+    target = out_dir / f"{name}.wav"
+    target.unlink(missing_ok=True)
+    tmp_rpp = project.path.with_name(project.path.stem + ".gcs-render.RPP")
+    pts = fade.envelope_points(floor_db=cfg["fade"]["floor_db"]) if (fade and apply_fade_to_guitar) else None
+    rpp.write_render_copy(project, tmp_rpp, out_dir, name, guitar_tracks=guitar, guitar_gain=pts)
+    log(f"rendering with REAPER ({tmp_rpp.name}) ...")
+    try:
+        subprocess.run([str(binary), *cfg["reaper"]["args"], str(tmp_rpp)],
+                       check=False, timeout=cfg["reaper"]["timeout"])
+    finally:
+        tmp_rpp.unlink(missing_ok=True)
+        for extra in project.path.parent.glob(tmp_rpp.name + "*"):   # .bak, -bak files
+            extra.unlink(missing_ok=True)
+    if not target.exists():
+        cands = sorted(out_dir.glob(f"{name}*.wav"), key=lambda p: p.stat().st_mtime)
+        if not cands:
+            raise RuntimeError("REAPER finished but no render file appeared")
+        target = cands[-1]
+    return target
+
+
+# --------------------------------------------------------------------------
+# main pipeline
+# --------------------------------------------------------------------------
+
+def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = None,
+         only_audio: bool = False) -> dict:
+    t_start = time.time()
+    job, cfg = load_job(job_path)
+    project = rpp.Project(job["rpp"])
+    pdir = project.path.parent
+    out = output_dir(job, pdir)
+    work = out / "work"
+    work.mkdir(exist_ok=True)
+    report: dict = {"job": job["_path"], "rpp": str(project.path)}
+
+    # ---- tracks -----------------------------------------------------------
+    audible = [t for t in project.audible_tracks() if t.items]
+    guitar = [t for t in project.find_tracks(cfg["tracks"]["guitar"]) if t in audible]
+    if cfg["tracks"].get("backing"):
+        backing = [t for t in project.find_tracks(cfg["tracks"]["backing"]) if t in audible and t not in guitar]
+    else:
+        backing = [t for t in audible if t not in guitar]
+    if not guitar:
+        raise SystemExit("No guitar track found. Set tracks.guitar in the song yaml.\n" + project.summary())
+    log(f"guitar tracks: {[t.name for t in guitar]}; backing: {[t.name for t in backing]}")
+    report["tracks"] = {"guitar": [t.name for t in guitar], "backing": [t.name for t in backing]}
+
+    # ---- analysis stems (raw media, no FX) ----------------------------------
+    sr = audio.SR
+    g_dry = audio.mix_tracks(project, guitar, sr)
+    b_dry = audio.mix_tracks(project, backing, sr) if backing else np.zeros_like(g_dry)
+
+    # ---- fade -------------------------------------------------------------------
+    fcfg = cfg["fade"]
+    g_last_raw = audio.last_sound(g_dry, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
+    fade = None
+    if "start" in fcfg and "end" in fcfg:
+        fade = audio.synthetic_fade(fcfg["start"], fcfg["end"] - fcfg["start"], fcfg["floor_db"])
+        fade.detected = True
+    elif fcfg["mode"] == "follow_backing" and backing:
+        fade = audio.detect_fade_out(b_dry, sr, floor_db=fcfg["floor_db"])
+    follow = fade is not None
+    if fade is None:
+        L = fcfg["fallback_length"]
+        fade = audio.synthetic_fade(max(g_last_raw - L, 0), L, fcfg["floor_db"])
+    log(fade.describe())
+    report["fade"] = {"start": fade.start, "end": fade.end, "follows_backing": follow}
+
+    # ---- where does the video end? -------------------------------------------
+    t = np.arange(len(g_dry)) / sr
+    g_faded = g_dry * fade.gain_at(t)[:, None].astype(np.float32)
+    g_end = audio.last_sound(g_faded, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
+    start = float(cfg["timeline"]["start"])
+    end = min(g_end + cfg["timeline"]["tail"], project.end + cfg["timeline"]["tail"])
+    dur = end - start
+    log(f"guitar ends at {g_end:.2f}s -> video {start:.2f}s .. {end:.2f}s ({dur:.1f}s)")
+    report["timeline"] = {"start": start, "end": end, "guitar_end": g_end}
+
+    # ---- final mix -------------------------------------------------------------
+    if mix_file:
+        mix = audio.load(mix_file, sr)
+        log(f"using provided mix {mix_file} (fade applied to the whole mix)")
+        mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
+        source = "provided"
+    elif not no_reaper and Path(cfg["reaper"]["binary"]).exists():
+        wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow)
+        mix = audio.load(wav, sr)
+        # safety: make sure the render starts at project t=0
+        ref = g_faded + b_dry
+        n = min(len(mix), len(ref), 60 * sr)
+        chk = sync.find_offset(mix[:n], ref[:n], sr, max_lag=2.0)
+        if abs(chk.offset) > 0.003 and chk.confidence > 1.5:
+            log(f"render is shifted by {chk.offset * 1000:.1f} ms vs. the timeline, correcting")
+            k = int(round(chk.offset * sr))
+            mix = mix[k:] if k > 0 else np.vstack([np.zeros((-k, 2), np.float32), mix])
+        source = "reaper"
+        if not follow:
+            mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
+    else:
+        log("!! REAPER not available: using a plugin-less mix of the raw media (preview quality)")
+        mix = (g_faded + b_dry) if follow else (g_dry + b_dry) * fade.gain_at(t)[:, None].astype(np.float32)
+        source = "python-raw"
+    report["mix_source"] = source
+    s0 = int(start * sr)
+    mix = mix[s0: s0 + int(dur * sr)]
+    if len(mix) < int(dur * sr):
+        mix = np.vstack([mix, np.zeros((int(dur * sr) - len(mix), 2), np.float32)])
+    raw_wav = work / "mix_trimmed.wav"
+    audio.save_wav(raw_wav, mix, sr)
+
+    lc = cfg["loudness"]
+    mastered = work / "mastered.wav"
+    loud = master.master(raw_wav, mastered, dur, lc["integrated"], lc["true_peak"],
+                         lc["fade_in"], lc["fade_out"], lc["highpass"])
+    log(f"mastered: {loud}")
+    report["loudness"] = loud.__dict__
+    if only_audio:
+        return report
+
+    # ---- sync ------------------------------------------------------------------
+    vpath = resolve_video(job, pdir)
+    info = video.probe(vpath)
+    log(f"video: {vpath.name} {info.width}x{info.height}@{info.fps:.0f} {info.duration:.1f}s "
+        f"{'HDR ' + info.transfer if info.hdr else 'SDR'}")
+    if "sync_offset" in job:
+        sres = sync.SyncResult(float(job["sync_offset"]), float("inf"))
+        log(f"sync: manual offset {sres.offset:+.3f}s")
+    else:
+        if not info.audio_streams:
+            raise SystemExit("video has no audio track to sync with; set sync_offset in the song yaml")
+        va = audio.load(vpath, sr, mono=True, stream=f"0:{info.audio_streams[0]}")
+        cands = []
+        for label, ref in [("guitar", g_dry), ("full mix", g_dry + b_dry)]:
+            r = sync.find_offset(va, ref.mean(axis=1), sr)
+            cands.append((r.confidence, label, r))
+            log(f"  sync vs {label}: {r.describe()}")
+        conf, label, sres = max(cands, key=lambda c: c[0])
+        ref = (g_dry if label == "guitar" else g_dry + b_dry).mean(axis=1)
+        sres = sync.check_drift(va, ref, sr, sres)
+        log(f"sync: {sres.describe()} [{label}]")
+        if sres.confidence < 1.4:
+            log("!! low sync confidence. Check the preview; set sync_offset to override.")
+        if sres.drift_ppm and abs(sres.drift_ppm) * dur * 1e-6 > 0.02:
+            log(f"!! clock drift adds up to {abs(sres.drift_ppm) * dur * 1e-3:.0f} ms over the video")
+    report["sync"] = {"offset": sres.offset, "confidence": sres.confidence, "drift_ppm": sres.drift_ppm}
+    v_offset = sres.offset + start           # video time of the first output frame
+
+    # ---- titles & covers ---------------------------------------------------------
+    vcfg = cfg["video"]
+    song, artist = job["song"], job["artist"]
+    subtitle = vcfg["subtitle"].format(artist=artist, song=song)
+    fonts = vcfg.get("fonts") or {}
+    variants = vcfg["variants"]
+    lw, lh = variants["landscape"]
+    vw, vh = variants["vertical"]
+    title_png = work / "title_landscape.png"
+    titles.title_overlay((lw, lh), song, subtitle, fonts).save(title_png)
+
+    dw, dh = info.display_size
+    fg_h = int(round(vw * dh / dw / 2)) * 2
+    top = (vh - fg_h) // 2
+    header_png = work / "title_vertical.png"
+    titles.vertical_header((vw, vh), top, song, subtitle, fonts).save(header_png)
+
+    # cover frame: sharpest frame in the second half (the solo), never the faded end
+    lo = v_offset + 0.35 * dur
+    hi = v_offset + (fade.start - start if fade.start - start > 0.5 * dur else 0.8 * dur)
+    tf = video.best_frame_time(vpath, info, max(lo, 0), min(hi, info.duration - 0.5))
+    frame_jpg = work / "cover_frame.jpg"
+    video.grab_frame(vpath, info, tf, frame_jpg, vcfg)
+    frame = Image.open(frame_jpg)
+    tagline = job.get("cover_tagline", job["caption"].get("body", ""))
+    for nm, size in [("cover_16x9.jpg", (1920, 1080)), ("cover_3x4.jpg", (1080, 1440)),
+                     ("cover_9x16.jpg", (1080, 1920))]:
+        titles.cover(frame, size, song, subtitle, tagline, fonts).save(out / nm, quality=93)
+    log(f"covers written (frame at video t={tf:.1f}s)")
+
+    # ---- video renders -----------------------------------------------------------
+    base = f"{song}-{artist}"
+    files = {}
+    p = out / f"{base}_16x9.mp4"
+    log(f"rendering {p.name} ...")
+    video.render_landscape(vpath, info, v_offset, dur, mastered, title_png, p, vcfg, (lw, lh))
+    files["landscape"] = p
+    p = out / f"{base}_9x16.mp4"
+    log(f"rendering {p.name} ...")
+    video.render_vertical(vpath, info, v_offset, dur, mastered, header_png, p, vcfg, (vw, vh))
+    files["vertical"] = p
+
+    # ---- post texts + state --------------------------------------------------------
+    posts = meta.posts(job, cfg)
+    (out / "posts.json").write_text(json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "posts.md").write_text(meta.as_markdown(posts, cfg["accounts"]), encoding="utf-8")
+    report["files"] = {k: str(v) for k, v in files.items()}
+    report["final_loudness"] = master.measure(files["landscape"]).__dict__
+    report["elapsed_s"] = round(time.time() - t_start, 1)
+    state = {"status": "rendered", "approved": False,
+             "hashes": {k: file_hash(v) for k, v in files.items()}, "report": report}
+    (out / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"done in {report['elapsed_s']}s -> {out}")
+    log("REVIEW the videos, then: gcs approve <song.yaml>   (publishing is blocked until then)")
+    return report
+
+
+def file_hash(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def state_path(job_path) -> Path:
+    job, _ = load_job(job_path)
+    return output_dir(job, Path(job["rpp"]).expanduser().parent) / "state.json"
+
+
+def approve(job_path) -> dict:
+    sp = state_path(job_path)
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    st["approved"] = True
+    st["approved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    st["approved_hashes"] = {k: file_hash(Path(v)) for k, v in st["report"]["files"].items()}
+    sp.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+    return st
+
+
+def check_approved(job_path) -> dict:
+    sp = state_path(job_path)
+    if not sp.exists():
+        raise SystemExit("Nothing rendered yet: run `gcs make` first.")
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    if not st.get("approved"):
+        raise SystemExit("Not approved yet. Review the videos, then run `gcs approve <song.yaml>`.")
+    for k, v in st["report"]["files"].items():
+        if file_hash(Path(v)) != st["approved_hashes"].get(k):
+            raise SystemExit(f"{v} changed after approval; review and approve again.")
+    return st

@@ -1,0 +1,79 @@
+# Global defaults. Every key can be overridden per song in songs/<song>.yaml
+# under the same name (deep-merged).
+
+reaper:
+  # macOS app binary. -renderproject renders with the settings we write into a
+  # temporary copy of the project, then quits.
+  binary: /Applications/REAPER.app/Contents/MacOS/REAPER
+  args: ["-nosplash", "-newinst", "-renderproject"]
+  timeout: 900
+
+tracks:
+  # regexes matched against REAPER track names (case-insensitive).
+  # Guitar = what I play; everything else that is audible = backing.
+  guitar: ["guitar", "gtr", "吉他", "\\bdi\\b", "solo", "lead"]
+  backing: []            # empty = every other audible track
+
+timeline:
+  start: 0.0             # project time where the video starts ("Reaper 的开始")
+  tail: 1.2              # seconds kept after the guitar has faded out
+  guitar_end_rel_db: -45 # guitar counts as "ended" below peak-level + this
+
+fade:
+  # The backing track fades out before the solo ends; the guitar gets the
+  # *same* gain curve (measured from the backing) so they fade together.
+  mode: follow_backing   # follow_backing | fixed
+  fallback_length: 6.0   # used when the backing has no fade (or mode: fixed)
+  floor_db: -60
+
+loudness:
+  integrated: -14.0      # LUFS: YouTube / Instagram / B站 / 小红书 / 视频号 / Spotify
+  true_peak: -1.5        # dBTP
+  fade_in: 0.5           # audio fade-in at the very start (s)
+  fade_out: 1.0          # final safety fade (s)
+  highpass: 25
+
+video:
+  fade_in: 1.0
+  fade_out: 2.0
+  title_in: 1.0          # when the title starts fading in (s)
+  title_hold: 4.5        # how long it stays fully visible
+  tonemap: true          # iPhone HDR (HLG / Dolby Vision) -> SDR BT.709
+  tonemap_algo: mobius
+  tonemap_npl: 180
+  denoise: "hqdn3d=1.5:1.2:5:4"
+  eq: "eq=contrast=1.04:saturation=1.10"
+  sharpen: "cas=strength=0.45"
+  fps: null              # null = keep camera frame rate
+  variants:
+    landscape: [1920, 1080]   # YouTube, Bilibili
+    vertical: [1080, 1920]    # 小红书, 视频号, Instagram Reels
+  subtitle: "{artist} · 电吉他 Solo"
+  fonts: {}              # {title: /path/font.ttc, text: /path/font.ttc} to override
+
+hashtags:
+  base_zh: [电吉他, 电吉他solo, 摇滚]
+  base_en: [electricguitar, guitarsolo, guitarcover, rock]
+  fun_zh: [吉他solo, 弹吉他, 吉他手的日常]
+  fun_en: [guitarist, guitarplayer]
+
+accounts:
+  channels: your_account_name          # 视频号
+  xiaohongshu: your_xiaohongshu_name
+  instagram: your_instagram_handle
+  bilibili: your_account_name
+  youtube: your_youtube_channel
+
+platforms:
+  order: [bilibili, youtube, xiaohongshu, channels, instagram]
+  bilibili:   {variant: landscape, cover: cover_16x9.jpg, zone: 音乐区/演奏}
+  youtube:    {variant: landscape, cover: cover_16x9.jpg, visibility: public}
+  xiaohongshu: {variant: vertical, cover: cover_3x4.jpg}
+  channels:   {variant: vertical, cover: cover_9x16.jpg}
+  instagram:  {variant: vertical, cover: cover_9x16.jpg}
+
+browser:
+  # A dedicated Chrome profile that stays logged in to all five platforms.
+  chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  profile: ~/.gcs/chrome-profile
+  port: 9222
