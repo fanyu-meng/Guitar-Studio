@@ -45,6 +45,49 @@ def load_job(job_path: str | Path) -> tuple[dict, dict]:
     return job, cfg
 
 
+def load_project(job: dict):
+    """REAPER project (`rpp:`) or exported stems (`stems:`)."""
+    if job.get("stems"):
+        from .stems import StemsProject
+        return StemsProject(job["stems"], Path(job["_path"]).parent)
+    if not job.get("rpp"):
+        raise SystemExit("the song yaml needs `rpp:` (REAPER project) or `stems:` (exported audio)")
+    return rpp.Project(job["rpp"])
+
+
+def project_dir(job: dict) -> Path:
+    """Folder that holds the recording (video lookup, default export folder)."""
+    if job.get("project_dir"):
+        return Path(job["project_dir"]).expanduser()
+    if job.get("rpp"):
+        return Path(job["rpp"]).expanduser().parent
+    return Path(job["_path"]).parent
+
+
+def pick_tracks(project, cfg: dict):
+    """(guitar tracks, backing tracks) by the name patterns in cfg.tracks."""
+    audible = [t for t in project.audible_tracks() if t.items]
+    guitar = [t for t in project.find_tracks(cfg["tracks"]["guitar"]) if t in audible]
+    if cfg["tracks"].get("backing"):
+        backing = [t for t in project.find_tracks(cfg["tracks"]["backing"]) if t in audible and t not in guitar]
+    else:
+        backing = [t for t in audible if t not in guitar]
+    if not guitar:
+        raise SystemExit("No guitar track found. Set tracks.guitar in the song yaml.\n" + project.summary())
+    return guitar, backing
+
+
+def edit_template(job_path) -> str:
+    """An `edit:` skeleton: keyframes on the guitar's phrase starts, full-frame crops."""
+    from . import reframe
+    job, cfg = load_job(job_path)
+    project = load_project(job)
+    guitar, _ = pick_tracks(project, cfg)
+    g = audio.mix_tracks(project, guitar, audio.SR)
+    info = video.probe(resolve_video(job, project_dir(job)))
+    return reframe.template(reframe.phrase_starts(g, audio.SR), *info.display_size, round(info.fps))
+
+
 def resolve_video(job: dict, project_dir: Path) -> Path:
     v = job.get("video", "auto")
     if v and v != "auto":
@@ -112,22 +155,15 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
          only_audio: bool = False) -> dict:
     t_start = time.time()
     job, cfg = load_job(job_path)
-    project = rpp.Project(job["rpp"])
-    pdir = project.path.parent
+    project = load_project(job)
+    pdir = project_dir(job)
     out = output_dir(job, pdir)
     work = out / "work"
     work.mkdir(exist_ok=True)
     report: dict = {"job": job["_path"], "rpp": str(project.path)}
 
     # ---- tracks -----------------------------------------------------------
-    audible = [t for t in project.audible_tracks() if t.items]
-    guitar = [t for t in project.find_tracks(cfg["tracks"]["guitar"]) if t in audible]
-    if cfg["tracks"].get("backing"):
-        backing = [t for t in project.find_tracks(cfg["tracks"]["backing"]) if t in audible and t not in guitar]
-    else:
-        backing = [t for t in audible if t not in guitar]
-    if not guitar:
-        raise SystemExit("No guitar track found. Set tracks.guitar in the song yaml.\n" + project.summary())
+    guitar, backing = pick_tracks(project, cfg)
     log(f"guitar tracks: {[t.name for t in guitar]}; backing: {[t.name for t in backing]}")
     report["tracks"] = {"guitar": [t.name for t in guitar], "backing": [t.name for t in backing]}
 
@@ -140,28 +176,27 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     fcfg = cfg["fade"]
     g_last_raw = audio.last_sound(g_dry, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     fade = None
-    sunset_solo = fcfg["mode"] == "sunset_solo"
-    if sunset_solo:
-        from .sunset import solo_fade
-        fade = solo_fade()
+    if fcfg["mode"] == "curve":
+        fade = audio.curve_fade(fcfg["points"], fcfg.get("slopes"))
     elif "start" in fcfg and "end" in fcfg:
         fade = audio.synthetic_fade(fcfg["start"], fcfg["end"] - fcfg["start"], fcfg["floor_db"])
         fade.detected = True
     elif fcfg["mode"] == "follow_backing" and backing:
         fade = audio.detect_fade_out(b_dry, sr, floor_db=fcfg["floor_db"])
-    follow = fade is not None
+    follow = fade is not None           # guitar-only fade (else: whole mix, fallback)
     if fade is None:
         L = fcfg["fallback_length"]
         fade = audio.synthetic_fade(max(g_last_raw - L, 0), L, fcfg["floor_db"])
     log(fade.describe())
-    report["fade"] = {"start": fade.start, "end": fade.end, "follows_backing": follow and not sunset_solo}
+    report["fade"] = {"start": fade.start, "end": fade.end, "mode": fcfg["mode"], "guitar_only": follow}
 
     # ---- where does the video end? -------------------------------------------
     t = np.arange(len(g_dry)) / sr
     g_faded = g_dry * fade.gain_at(t)[:, None].astype(np.float32)
     g_end = audio.last_sound(g_faded, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     start = float(cfg["timeline"]["start"])
-    tail_from = fade.end if sunset_solo else g_end
+    end_at = cfg["timeline"].get("end", "guitar")    # guitar | fade | <project seconds>
+    tail_from = fade.end if end_at == "fade" else g_end if end_at == "guitar" else float(end_at)
     end = min(tail_from, project.end) + cfg["timeline"]["tail"]
     dur = end - start
     log(f"guitar ends at {g_end:.2f}s -> video {start:.2f}s .. {end:.2f}s ({dur:.1f}s)")
@@ -170,12 +205,16 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     # ---- final mix -------------------------------------------------------------
     if mix_file:
         mix = audio.load(mix_file, sr)
-        if sunset_solo:
-            log(f"using {mix_file} with the guitar fade already printed by restore_sunset")
+        if follow and fcfg.get("printed"):
+            log(f"using {mix_file}; fade.printed: the guitar fade is already in this mix")
         else:
             log(f"using provided mix {mix_file} (fade applied to the whole mix)")
             mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
         source = "provided"
+    elif not getattr(project, "is_rpp", True):
+        log("mixing the exported stems")
+        mix = (g_faded + b_dry) if follow else (g_dry + b_dry) * fade.gain_at(t)[:, None].astype(np.float32)
+        source = "stems"
     elif not no_reaper and Path(cfg["reaper"]["binary"]).exists():
         wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow)
         mix = audio.load(wav, sr)
@@ -248,9 +287,9 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     v_offset = sres.offset + start           # video time of the first output frame
 
     # ---- titles & covers ---------------------------------------------------------
-    if job.get("edit") == "sunset":
-        from . import sunset
-        files = sunset.render(vpath, info, v_offset, dur, mastered, out, job, log)
+    if job.get("edit"):
+        from . import reframe
+        files = reframe.render(vpath, info, v_offset, dur, mastered, out, job, cfg, log)
     else:
         files = default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, fade)
 
@@ -279,7 +318,7 @@ def file_hash(p: Path) -> str:
 
 def state_path(job_path) -> Path:
     job, _ = load_job(job_path)
-    return output_dir(job, Path(job["rpp"]).expanduser().parent) / "state.json"
+    return output_dir(job, project_dir(job)) / "state.json"
 
 
 def approve(job_path) -> dict:

@@ -4,12 +4,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..pipeline import check_approved, load_job, output_dir
+from ..pipeline import check_approved, load_job, output_dir, project_dir
 
 
 def run(job_path, platforms=None, submit=False, check_only=False) -> int:
     job, cfg = load_job(job_path)
-    out = output_dir(job, Path(job["rpp"]).expanduser().parent)
+    out = output_dir(job, project_dir(job))
     if not check_only:
         st = check_approved(job_path)
         files = st["report"]["files"]

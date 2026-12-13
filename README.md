@@ -22,22 +22,65 @@
 | 文案 | 每个平台按各自限制生成标题、正文和 hashtag（常用：电吉他、电吉他solo、摇滚 + 歌手 + 歌名 + 每首歌另配的好玩标签） |
 | 发布 | **先人工确认**：`gcs approve` 之后才允许发布。发布前逐个核对登录的账号名，对不上就不传 |
 
-## 《黄昏》精剪版（2026-12-13）
+## 关键帧精剪（可选，任何歌曲）
 
-此工作树位于原项目的 `黄昏/studio/`。本次拍摄使用 iPhone 横屏 HLG 原片，另有一份 REAPER 导出的 24 位未母带混音。第二版输出到本工作树的 `export/v2/`。第一版保留在 `export/`。
+默认剪辑是整幅画面 + 竖版模糊背景，不用写任何东西。想要“多机位”的感觉（推近左手、切全景、竖版上下分屏看琴颈和右手），在歌曲 yaml 里加一段 `edit:`，**全部是数据，不用写代码**：
 
-从本工作树根目录复现本次导出（macOS、命令行开发工具、系统行楷与苹方字体）：
-
-```bash
-../../.venv/bin/python tools/restore_sunset.py --fast-fade
-../../.venv/bin/python -m gcs make songs/2026-12-13-黄昏.yaml --mix export/v2/work/fast_fade.wav
+```yaml
+edit:
+  grade: natural            # iPhone HLG 原片的自然调色（不是 HLG 时自动改用 ffmpeg 色调映射）
+  fade: {in: 0.46, out: 3.14, black_tail: 0.26}
+  title: {font: Xingkai.ttc, ornament: sun, fade_in: [0.12, 1.1], fade_out: [3.8, 5.0]}
+  covers:
+    - {name: 16x9, size: [1920, 1080], t: 26.2, crop: [1004, 571, 1824], title: {at: [102, 60], width: 493}}
+  landscape:
+    size: [1920, 1080]
+    title: {at: [112, 86], width: 383}
+    layout:
+      crop:                 # [工程秒数, [中心x, 中心y, 裁切宽度]]，相邻关键帧之间自动缓动
+        - [0.0,  [936, 589, 1738]]
+        - [8.8,  [860, 625, 1560]]
+        - [8.8,  [738, 716, 1104]]   # 同一时间写两次 = 硬切
+  vertical:
+    size: [1080, 1920]
+    layout: solo
+    segments: [{from: 16.7, to: 20.7, layout: split}]
+  layouts:
+    solo:  {x: [[0, 635], [4.2, 893]], w: 579, bottom: 1078}     # 每个数都可以是常数或关键帧
+    split: {background: [11, 12, 16], panels: [
+             {at: [0, 0],    size: [1080, 1048], x: 1130, y: 554, w: 703},
+             {at: [0, 1056], size: [1080, 864],  x: 532,  y: 712, w: 658}]}
 ```
 
-- `tools/restore_sunset.py` 从 `../黄昏/export/work/gcs_mix.wav` 读取旧混音，以原始单声道录音做相消校验，保留原工程的渐弱和立体声伴奏。`--fast-fade` 从 39.5 秒开始单独降低吉他音量，47 秒时比第一版低 18 dB，50.5 秒归零。
-- `fade.mode: sunset_solo` 按上述包络分析吉他结束时间，在 51 秒结束全片。传入的混音必须已包含这条吉他包络，避免对伴奏重复衰减。
-- `sync_check: spectrum` 复核起音互相关。吉他素材的起始偏移为 2 秒，必须使用工程时间轴。各段测量值随状态保存在 `export/v2/state.json`。
-- `edit: sunset` 启用本次拍摄的镜头表、轻度调色和字幕，横竖两版共用解码帧，封面和片头只写歌名和歌手。其他歌曲仍走默认剪辑流程。
-- 审片后沿用下方确认和发布流程。在此工作树中可用 `../../.venv/bin/python -m gcs` 代替 `.venv/bin/gcs`，确保加载当前分支。
+* 时间都是**工程时间**（REAPER 0 秒），重新测同步不会让剪辑错位；坐标是原片像素（左上角为原点）。
+* 裁切框跑出画面时 `gcs make` 会报出具体时间点。
+* 完整示例：`songs/2026-12-13-黄昏.yaml`（一条 iPhone 原片剪成横竖两版，竖版两段上下分屏）。
+* macOS 上用 Accelerate 加速（`gcs/reframe.cpp`，自动编译）；其他系统自动退回 numpy/Pillow，结果相同。
+
+## 手画吉他渐弱
+
+除了跟随伴奏的淡出（默认），可以直接画一条只作用在吉他上的曲线：
+
+```yaml
+fade:
+  mode: curve
+  points: [[39.5, 0], [44.5, -9], [47.0, -18], [49.0, -30], [50.5, -inf]]   # [工程秒数, dB]
+  # slopes: [...]       # 可选：每个点的斜率（线性增益/秒），不写就自动取单调平滑
+timeline: {end: fade}   # 全片在渐弱结束处收尾（默认 guitar = 吉他声音结束处）
+```
+
+REAPER 渲染时这条曲线写进吉他轨的音量包络。用 `--mix` 传入已经包含这条渐弱的混音时加 `printed: true`，避免重复衰减。
+
+## 不用 REAPER：直接用分轨
+
+任何 DAW（Logic、Ableton、Cubase、GarageBand……）导出两条从同一时刻开始的分轨即可，混音就是分轨相加，插件效果都保留：
+
+```yaml
+stems:
+  guitar: guitar.wav      # 你的吉他（已经处理过的声音）
+  backing: backing.wav    # 其余所有东西；也可以写多条
+video: IMG_1234.MOV
+```
 
 ## 每次的流程
 
@@ -89,6 +132,7 @@ tracks: {guitar: ["^Lead Gtr$"]}   # 自动识别吉他轨不对时
 sync_offset: 5.30                  # 手动指定：REAPER 0 秒在视频里的时间
 fade: {start: 58.0, end: 66.0}     # 手动指定吉他渐弱区间
 timeline: {tail: 2.0}              # 吉他结束后多留几秒
+sync_check: spectrum               # 用频谱再独立核对一次同步，两者不一致就停下
 loudness: {integrated: -16}        # 例如 Apple Podcasts 用 -16 LUFS
 video: {title_hold: 6, sharpen: "cas=strength=0.3"}
 ```
@@ -96,6 +140,8 @@ video: {title_hold: 6, sharpen: "cas=strength=0.3"}
 机器相关的设置（REAPER / Chrome 路径）放 `config/local.yaml`（不进 git）。
 
 ## 没有 REAPER 时
+
+最好的办法是导出分轨，见上面「不用 REAPER：直接用分轨」。只有 RPP、没有 REAPER 时：
 
 `gcs make ... --no-reaper` 直接用工程里的原始音频混音（**没有插件效果**，只适合预览同步/剪辑点），
 或者 `--mix 已导出的混音.wav`（渐弱会作用在整个混音上）。
@@ -118,5 +164,5 @@ video: {title_hold: 6, sharpen: "cas=strength=0.3"}
 ```
 
 代码结构：`gcs/rpp.py`（RPP 读写）、`audio.py`（混音、包络、fade 检测）、`sync.py`（音画同步）、
-`master.py`（响度）、`video.py`（ffmpeg）、`titles.py`（标题/封面）、`meta.py`（文案/标签）、
+`master.py`（响度）、`video.py`（ffmpeg 默认剪辑）、`reframe.py` + `reframe.cpp`（关键帧精剪）、`stems.py`（分轨输入）、`titles.py`（标题/封面）、`meta.py`（文案/标签）、
 `pipeline.py`（串起来）、`publish/`（各平台上传）。

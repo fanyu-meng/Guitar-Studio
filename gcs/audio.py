@@ -231,3 +231,44 @@ def synthetic_fade(start: float, length: float, floor_db: float = -60.0) -> Fade
     times = np.linspace(start, start + length, 200)
     g = np.linspace(0, floor_db, 200)
     return Fade(start, start + length, 0.0, times, g, detected=False)
+
+
+def curve_fade(points, slopes=None, step: float = 0.01) -> Fade:
+    """Guitar fade drawn by hand: points [[t, dB], ...] (dB <= 0, "-inf" = silence).
+
+    Gains are joined by cubic Hermite segments in linear amplitude, so the
+    slope is continuous at every point. `slopes` (linear gain per second, one
+    per point) pins the tangents; by default they come from a monotone
+    (Fritsch-Carlson) estimate, flat at the first and last point.
+    """
+    t = np.array([float(p[0]) for p in points])
+    if len(t) < 2 or np.any(np.diff(t) <= 0):
+        raise ValueError("fade.points needs at least two points with increasing times")
+    g = np.array([0.0 if str(p[1]).lower() in ("-inf", "-infinity") else 10 ** (float(p[1]) / 20)
+                  for p in points])
+    if slopes is None:
+        d = np.diff(g) / np.diff(t)
+        m = np.zeros_like(g)
+        for i in range(1, len(g) - 1):
+            if d[i - 1] * d[i] > 0:
+                w1, w2 = 2 * np.diff(t)[i] + np.diff(t)[i - 1], np.diff(t)[i] + 2 * np.diff(t)[i - 1]
+                m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+    else:
+        m = np.array([float(s) for s in slopes])
+        if len(m) != len(g):
+            raise ValueError("fade.slopes needs one value per point")
+    times = np.linspace(t[0], t[-1], int(round((t[-1] - t[0]) / step)) + 1)
+    return Fade(float(t[0]), float(t[-1]), 0.0, times, 20 * np.log10(np.maximum(hermite(times, t, g, m), 1e-6)))
+
+
+def hermite(time: np.ndarray, knots, gains, slopes) -> np.ndarray:
+    """Piecewise cubic Hermite curve; 1 before the first knot, last gain after the last."""
+    curve = np.ones_like(time, dtype=float)
+    for i, (start, stop) in enumerate(zip(knots, knots[1:])):
+        part = slice(*np.searchsorted(time, [start, stop]))
+        duration = stop - start
+        x = (time[part] - start) / duration
+        curve[part] = ((1 - x)**2 * ((1 + 2*x)*gains[i] + duration*x*slopes[i])
+                       + x**2 * ((3 - 2*x)*gains[i+1] + duration*(x-1)*slopes[i+1]))
+    curve[time >= knots[-1]] = gains[-1]
+    return curve

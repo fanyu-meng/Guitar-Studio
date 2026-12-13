@@ -20,4 +20,4 @@ build-backend = "setuptools.build_meta"
 packages = ["gcs", "gcs.publish"]
 
 [tool.setuptools.package-data]
-gcs = ["sunset.cpp"]
+gcs = ["reframe.cpp"]
