@@ -45,7 +45,11 @@
 ## 第一次安装（Mac）
 
 ```bash
-./setup.sh
+git clone https://github.com/fanyu-meng/Guitar-Studio.git ~/Guitar-Studio
+```
+
+```bash
+cd ~/Guitar-Studio && ./setup.sh
 ```
 
 ```bash
