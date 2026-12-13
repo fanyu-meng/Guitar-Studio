@@ -60,3 +60,29 @@ def test_sdr_stream_colour(tmp_path: Path):
                                     '-show_streams', '-of', 'json', str(clip)])
     stream = json.loads(data)['streams'][0]
     assert all(stream[k] == 'bt709' for k in ('color_space', 'color_transfer', 'color_primaries'))
+
+
+def test_solo_fade_is_smooth_and_matches_the_printed_mix():
+    t = np.linspace(0, 54, 54001)
+    gain = sunset.fast_fade(t)
+    assert np.all(gain[t <= 39.5] == 1)
+    assert np.all(gain[t >= 50.5] == 0)
+    assert np.max(np.diff(gain)) <= 0
+    assert np.max(np.abs(np.diff(gain, n=2))) < 2e-7
+    np.testing.assert_allclose(20*np.log10(gain[[44500, 47000, 49000]]), [-9, -18, -30])
+    fade = sunset.solo_fade()
+    assert (fade.start, fade.end) == (39.5, 50.5)
+    np.testing.assert_allclose(fade.gain_at(t), gain, atol=3e-6)
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='requires Accelerate')
+def test_sunset_preserves_neutrals_and_warm_shadows(tmp_path):
+    cam = sunset.Camera(tmp_path)
+    source = np.full((3, 1080, 1920), 120*257, dtype=np.uint16)
+    # The left patch is a warm shadow. The right half is neutral grey.
+    source[:, :, :960] = np.array([64, 56, 76], dtype=np.uint16)[:, None, None]*257
+    cam.develop(source.tobytes())
+    assert np.ptp(cam.frame[:, 970:, :3]) == 0
+    r, g, b = map(int, cam.frame[520, 450, :3])
+    assert 0 < r-g < 16 and 0 < g-b < 12
+    np.testing.assert_array_equal(cam.frame[60, 30], cam.frame[520, 450])

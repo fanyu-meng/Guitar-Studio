@@ -140,7 +140,11 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     fcfg = cfg["fade"]
     g_last_raw = audio.last_sound(g_dry, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     fade = None
-    if "start" in fcfg and "end" in fcfg:
+    sunset_solo = fcfg["mode"] == "sunset_solo"
+    if sunset_solo:
+        from .sunset import solo_fade
+        fade = solo_fade()
+    elif "start" in fcfg and "end" in fcfg:
         fade = audio.synthetic_fade(fcfg["start"], fcfg["end"] - fcfg["start"], fcfg["floor_db"])
         fade.detected = True
     elif fcfg["mode"] == "follow_backing" and backing:
@@ -150,14 +154,15 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
         L = fcfg["fallback_length"]
         fade = audio.synthetic_fade(max(g_last_raw - L, 0), L, fcfg["floor_db"])
     log(fade.describe())
-    report["fade"] = {"start": fade.start, "end": fade.end, "follows_backing": follow}
+    report["fade"] = {"start": fade.start, "end": fade.end, "follows_backing": follow and not sunset_solo}
 
     # ---- where does the video end? -------------------------------------------
     t = np.arange(len(g_dry)) / sr
     g_faded = g_dry * fade.gain_at(t)[:, None].astype(np.float32)
     g_end = audio.last_sound(g_faded, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     start = float(cfg["timeline"]["start"])
-    end = min(g_end + cfg["timeline"]["tail"], project.end + cfg["timeline"]["tail"])
+    tail_from = fade.end if sunset_solo else g_end
+    end = min(tail_from, project.end) + cfg["timeline"]["tail"]
     dur = end - start
     log(f"guitar ends at {g_end:.2f}s -> video {start:.2f}s .. {end:.2f}s ({dur:.1f}s)")
     report["timeline"] = {"start": start, "end": end, "guitar_end": g_end}
@@ -165,8 +170,11 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     # ---- final mix -------------------------------------------------------------
     if mix_file:
         mix = audio.load(mix_file, sr)
-        log(f"using provided mix {mix_file} (fade applied to the whole mix)")
-        mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
+        if sunset_solo:
+            log(f"using {mix_file} with the guitar fade already printed by restore_sunset")
+        else:
+            log(f"using provided mix {mix_file} (fade applied to the whole mix)")
+            mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
         source = "provided"
     elif not no_reaper and Path(cfg["reaper"]["binary"]).exists():
         wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow)

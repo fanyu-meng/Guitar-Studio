@@ -20,10 +20,11 @@ tags_extra_en: [Mandopop, Telecaster, Throwback, ChinesePop, Sunset]
 
 # The backing name contains "Guitar" and "solo". REAPER's Track 2 is the real take.
 tracks: {guitar: ["^Track 2$"]}
-# Track 2 already fades from 27.01 through 53.14 s. Keep that performance curve.
-fade: {start: 52.0, end: 53.14}
+# The reconstructed mix has the guitar-only envelope printed into it.
+fade: {mode: sunset_solo}
+timeline: {tail: 0.5}
 loudness: {fade_in: 0.3, fade_out: 3.5, true_peak: -1.7}
 # The take starts two seconds into the WAV. Measure against the project timeline.
 sync_check: spectrum
 edit: sunset
-output: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/studio/export"
+output: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/studio/export/v2"

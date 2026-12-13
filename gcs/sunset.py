@@ -11,6 +11,33 @@ SIZE = 1920, 1080
 DECODE = "zscale=min=bt2020nc:pin=bt2020:m=gbr:p=bt2020,format=gbrp16le"
 
 
+def fast_fade(time: np.ndarray) -> np.ndarray:
+    """Smooth amplitude curve on an ascending timeline with a flat entrance and a silent, flat exit."""
+    # Start just ahead of the backing's 40.25 s decline. Set the additional
+    # guitar attenuation to -9, -18 and -30 dB relative to the project fade.
+    knots = [39.5, 44.5, 47.0, 49.0, 50.5]
+    gains = [1.0, 10**(-9/20), 10**(-18/20), 10**(-30/20), 0.0]
+    slopes = [0.0, -0.116, -0.053, -0.026, 0.0]  # linear gain / second
+    curve = np.ones_like(time, dtype=float)
+    for i, (start, stop) in enumerate(zip(knots, knots[1:])):
+        # Cubic Hermite interpolation keeps the slope continuous at each knot.
+        part = slice(*np.searchsorted(time, [start, stop]))
+        duration = stop - start
+        x = (time[part] - start) / duration
+        curve[part] = ((1 - x)**2 * ((1 + 2*x)*gains[i] + duration*x*slopes[i])
+                       + x**2 * ((3 - 2*x)*gains[i+1] + duration*(x-1)*slopes[i+1]))
+    curve[time >= knots[-1]] = 0.0
+    return curve
+
+
+def solo_fade():
+    """Sample the printed lead envelope for timeline analysis and REAPER."""
+    from .audio import Fade
+    times = np.linspace(39.5, 50.5, 1101)
+    db = 20 * np.log10(np.maximum(fast_fade(times), 1e-6))
+    return Fade(float(times[0]), float(times[-1]), 0., times, db)
+
+
 class Camera:
     def __init__(self, work):
         lib = work / 'sunset.dylib'
@@ -53,10 +80,9 @@ def _face(name, size, index):
 
 
 def lettering(song, artist, width):
-    """Two overlapping brush glyphs, a setting sun, and the artist credit."""
+    """Only the song and the original artist appear on the covers and opening."""
     im = Image.new('RGBA', (1350, 960))
     ink = (255, 247, 224)
-    gold = (255, 207, 135)
     d = ImageDraw.Draw(im)
     # A red-orange sun with a few fine breaks at the horizon.
     r, cx, cy = 187, 1055, 245
@@ -70,17 +96,12 @@ def lettering(song, artist, width):
     for i, char in enumerate(song):
         bbox = font.getbbox(char)
         d.text((62+555*i-bbox[0], 107-34*i-bbox[1]), char, font=font, fill=ink)
-    zh = _face('PingFang.ttc', 82, 7)
-    en = _face('Avenir Next.ttc', 61, 2)
-    x = 124
+    zh = _face('PingFang.ttc', 106, 7)
+    advance = 158
+    x = 649 - (len(artist)-1)*advance/2
     for char in artist:
-        d.text((x, 800), char, font=zh, fill=ink, anchor='lm')
-        x += 103
-    d.line((x+14, 802, x+143, 802), fill=gold, width=5)
-    x += 185
-    for ch in 'GUITAR SOLO':
-        d.text((x, 805), ch, font=en, fill=gold, anchor='lm')
-        x += en.getlength(ch)+11
+        d.text((x, 800), char, font=zh, fill=ink, anchor='mm')
+        x += advance
     im = im.crop(im.getbbox())
     return im.resize((width, round(im.height*width/im.width)), Image.Resampling.LANCZOS)
 
@@ -88,7 +109,7 @@ def lettering(song, artist, width):
 def covers(cam, src, out, job):
     for name, size, t, view, x, y, width in (
         ('16x9', SIZE, 42.07, (1004, 571, 1824), 102, 60, 493),
-        ('9x16', (1080, 1920), 65.50, (761, 544, 584), 69, 87, 437),
+        ('9x16', (1080, 1920), 65.50, (761, 544, 584), 69, 71, 413),
         ('3x4', (1080, 1440), 65.50, (701, 540, 774), 64, 60, 394)):
         cam.at(src, t)
         cover = cam.shot(size, view)
@@ -194,17 +215,18 @@ def encoder(path, size, wav, dur):
     w, h = size
     filters = ("scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
                "format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,"
-               f"fade=in:st=0:d=0.46,fade=out:st={dur-3.63:.5f}:d=2.91")
+               f"fade=in:st=0:d=0.46,fade=out:st={dur-3.4:.5f}:d=3.14")
     return sp.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba',
                      '-s', f'{w}x{h}', '-r', str(FPS), '-i', '-', '-i', str(wav),
-                     '-vf', filters, '-map', '0:v', '-map', '1:a', '-map_metadata', '-1',
-                     '-t', str(dur), *ENCODE, '-threads:v', '4', str(path)], stdin=sp.PIPE)
+                     '-filter_threads', '2', '-vf', filters, '-map', '0:v', '-map', '1:a', '-map_metadata', '-1',
+                     '-t', str(dur), *ENCODE, '-threads:v', '3',
+                     '-x264-params', 'rc-lookahead=14:sync-lookahead=4', str(path)], stdin=sp.PIPE)
 
 
 def render(src, info, offset, dur, mastered, out, job, log):
     if (info.display_size != SIZE or info.rotation or info.transfer != 'arib-std-b67'
-            or abs(info.fps-FPS) > .15 or offset < 0 or abs(dur-53) > .02):
-        raise ValueError('Sunset edit requires the original 1080p30 HLG take and 53s mix')
+            or abs(info.fps-FPS) > .15 or offset < 0 or not 49.5 <= dur <= 53.0):
+        raise ValueError('Sunset edit requires the original 1080p30 HLG take and a 49.5–53s mix')
     work = out/'work'
     cam = Camera(work)
     covers(cam, src, out, job)
@@ -214,7 +236,7 @@ def render(src, info, offset, dur, mastered, out, job, log):
     files = {'landscape':out/(base+'_16x9.mp4'), 'vertical':out/(base+'_9x16.mp4')}
     count = round(dur*FPS)
     log(f'Rendering both crops from {count} shared frames at {FPS} fps')
-    with sp.Popen(['ffmpeg', '-v', 'error', '-ss', str(offset), '-i', str(src), '-map', '0:v:0',
+    with sp.Popen(['ffmpeg', '-v', 'error', '-threads', '3', '-filter_threads', '2', '-ss', str(offset), '-i', str(src), '-map', '0:v:0',
                    '-vf', f'fps={FPS},'+DECODE, '-frames:v', str(count), '-f', 'rawvideo', '-'],
                   stdout=sp.PIPE) as dec, \
          encoder(files['landscape'], SIZE, mastered, dur) as wide, \
