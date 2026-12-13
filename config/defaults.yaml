@@ -57,12 +57,10 @@ hashtags:
   fun_zh: [吉他solo, 弹吉他, 吉他手的日常]
   fun_en: [guitarist, guitarplayer]
 
-accounts:
-  channels: your_account_name          # 视频号
-  xiaohongshu: your_xiaohongshu_name
-  instagram: your_instagram_handle
-  bilibili: your_account_name
-  youtube: your_youtube_channel
+accounts: {}
+  # Your own handles, used to verify the logged-in account before uploading.
+  # Put them in config/local.yaml (git-ignored), see config/local.example.yaml.
+  # A platform without an account here is refused by `gcs publish`.
 
 platforms:
   order: [bilibili, youtube, xiaohongshu, channels, instagram]

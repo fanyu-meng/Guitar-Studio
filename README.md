@@ -80,15 +80,7 @@ cd ~/Guitar-Studio && ./setup.sh
 .venv/bin/gcs publish songs/2026-12-13-黄昏.yaml --check-accounts
 ```
 
-账号（`config/defaults.yaml` → `accounts`）：
-
-| 平台 | 账号 |
-|---|---|
-| 视频号 | your_account_name |
-| 小红书 | your_xiaohongshu_name |
-| Instagram | your_instagram_handle |
-| 哔哩哔哩 | your_account_name |
-| YouTube | your_youtube_channel |
+账号写在 `config/local.yaml` 的 `accounts` 里（不进 git，照抄 `config/local.example.yaml`）。发布前会逐个核对登录的账号名，对不上或没填就不传。
 
 ## 常用调整（写在歌曲 yaml 里，覆盖默认值）
 

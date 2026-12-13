@@ -26,10 +26,16 @@ def run(job_path, platforms=None, submit=False, check_only=False) -> int:
     try:
         for name in order:
             pc = cfg["platforms"][name]
+            expected = (cfg.get("accounts") or {}).get(name)
+            if not expected:
+                results[name] = "NO ACCOUNT: set accounts.%s in config/local.yaml" % name
+                failed += 1
+                print(f"  -> {name}: {results[name]}")
+                continue
             up = UPLOADERS[name](ctx, posts.get(name, {}),
                                  Path(files.get(pc["variant"], "")) if files else None,
                                  (out / pc["cover"]) if pc.get("cover") and (out / pc["cover"]).exists() else None,
-                                 cfg["accounts"][name])
+                                 expected)
             try:
                 results[name] = up.run(submit=submit, check_only=check_only)
             except AccountMismatch as e:

@@ -1,0 +1,14 @@
+# Copy to config/local.yaml (git-ignored) and fill in your own values.
+# Everything here is deep-merged over config/defaults.yaml.
+
+accounts:                 # the account name each platform shows when you are logged in
+  youtube: YourChannelName
+  instagram: your_handle
+  bilibili: 你的B站昵称
+  xiaohongshu: 你的小红书昵称
+  channels: 你的视频号名称   # WeChat Channels (视频号)
+
+# Machine-specific paths, if they differ from the defaults:
+# reaper: {binary: /Applications/REAPER.app/Contents/MacOS/REAPER}
+# browser: {chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+# platforms: {order: [youtube, instagram]}   # only publish where you have accounts

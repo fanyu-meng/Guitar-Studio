@@ -31,6 +31,9 @@ for the full picture. The owner writes in Chinese; reply in Chinese.
 - Publishing is outward-facing: never run `publish --submit` without the owner's OK
   for that specific video. `publish` refuses unapproved or changed files by design;
   don't work around it.
-- Accounts live in `config/defaults.yaml` → `accounts`. Abort on a mismatch, don't "fix" it.
+- Accounts live in `config/local.yaml` → `accounts` (git-ignored, never commit or push them). Abort on a mismatch, don't "fix" it.
+- **所有平台上传视频都不显示定位。** 在每个平台的发布页清除预选地点，关闭自动添加或展示位置，
+  选择「不显示位置」或将地点留空。提交前核对预览和位置设置，自动发布也要核对。
+  成片和封面在送审前检查并去除 GPS 位置信息。
 - Don't commit media, exports, `config/local.yaml` or anything under `~/.gcs`.
 - Run `pytest -q` after code changes.
