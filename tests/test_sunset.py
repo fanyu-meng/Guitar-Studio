@@ -1,0 +1,41 @@
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+from gcs import sunset
+
+
+def test_sunset_framing_inside_take():
+    for frame in range(53*sunset.FPS):
+        t = frame/sunset.FPS
+        tall = sunset.portrait(t)
+        assert sum(size[1] for size, _ in tall) + (len(tall)-1)*8 == 1920
+        for (w, h), (cx, cy, width) in [*tall, (sunset.SIZE, sunset.landscape(t))]:
+            dx = width/2
+            dy = dx*h/w
+            assert 0 < cx-dx < cx+dx < 1920
+            assert 0 < cy-dy < cy+dy < 1080
+
+
+@pytest.mark.parametrize('t,panels', [(8.8, 1), (16.9, 2), (20.33, 2), (22, 1),
+                                     (31.63, 2), (35.77, 2), (38.9, 1), (49.55, 1)])
+def test_split_only_for_wide_positions(t, panels):
+    assert len(sunset.portrait(t)) == panels
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='requires Accelerate')
+def test_camera_transform_and_truncated_frame(tmp_path: Path):
+    cam = sunset.Camera(tmp_path)
+    with pytest.raises(ValueError):
+        cam.develop(b"")
+    cam.frame.fill(0)
+    cam.frame[:, :, 3] = 255
+    cam.frame[578:598, 759:779, 0] = 255
+    im = np.asarray(cam.shot((320, 240), (769, 588, 320)))
+    assert im[120, 160, 0] > 240 and im[12, 16, 0] < 5
+    with pytest.raises(ValueError, match='original'):
+        from types import SimpleNamespace
+        sunset.render(None, SimpleNamespace(display_size=(1280, 720)), 0, 53, None,
+                      tmp_path, {}, print)

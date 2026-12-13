@@ -224,6 +224,14 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
         ref = (g_dry if label == "guitar" else g_dry + b_dry).mean(axis=1)
         sres = sync.check_drift(va, ref, sr, sres)
         log(f"sync: {sres.describe()} [{label}]")
+        if job.get("sync_check") == "spectrum":
+            check = sync.find_spectral_offset(va, g_dry, sr)
+            log(f"spectrum: {check.describe()} [{len(check.local_offsets)} windows]")
+            if check.confidence <= 1.5 or abs(check.offset - sres.offset) > 1/info.fps:
+                raise RuntimeError("Independent sync check failed. Review the timeline offset.")
+            report["onset_sync"] = {"offset": sres.offset, "confidence": sres.confidence}
+            report["spectral_windows"] = check.local_offsets
+            sres = check
         if sres.confidence < 1.4:
             log("!! low sync confidence. Check the preview; set sync_offset to override.")
         if sres.drift_ppm and abs(sres.drift_ppm) * dur * 1e-6 > 0.02:
@@ -232,46 +240,11 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     v_offset = sres.offset + start           # video time of the first output frame
 
     # ---- titles & covers ---------------------------------------------------------
-    vcfg = cfg["video"]
-    song, artist = job["song"], job["artist"]
-    subtitle = vcfg["subtitle"].format(artist=artist, song=song)
-    fonts = vcfg.get("fonts") or {}
-    variants = vcfg["variants"]
-    lw, lh = variants["landscape"]
-    vw, vh = variants["vertical"]
-    title_png = work / "title_landscape.png"
-    titles.title_overlay((lw, lh), song, subtitle, fonts).save(title_png)
-
-    dw, dh = info.display_size
-    fg_h = int(round(vw * dh / dw / 2)) * 2
-    top = (vh - fg_h) // 2
-    header_png = work / "title_vertical.png"
-    titles.vertical_header((vw, vh), top, song, subtitle, fonts).save(header_png)
-
-    # cover frame: sharpest frame in the second half (the solo), never the faded end
-    lo = v_offset + 0.35 * dur
-    hi = v_offset + (fade.start - start if fade.start - start > 0.5 * dur else 0.8 * dur)
-    tf = video.best_frame_time(vpath, info, max(lo, 0), min(hi, info.duration - 0.5))
-    frame_jpg = work / "cover_frame.jpg"
-    video.grab_frame(vpath, info, tf, frame_jpg, vcfg)
-    frame = Image.open(frame_jpg)
-    tagline = job.get("cover_tagline", job["caption"].get("body", ""))
-    for nm, size in [("cover_16x9.jpg", (1920, 1080)), ("cover_3x4.jpg", (1080, 1440)),
-                     ("cover_9x16.jpg", (1080, 1920))]:
-        titles.cover(frame, size, song, subtitle, tagline, fonts).save(out / nm, quality=93)
-    log(f"covers written (frame at video t={tf:.1f}s)")
-
-    # ---- video renders -----------------------------------------------------------
-    base = f"{song}-{artist}"
-    files = {}
-    p = out / f"{base}_16x9.mp4"
-    log(f"rendering {p.name} ...")
-    video.render_landscape(vpath, info, v_offset, dur, mastered, title_png, p, vcfg, (lw, lh))
-    files["landscape"] = p
-    p = out / f"{base}_9x16.mp4"
-    log(f"rendering {p.name} ...")
-    video.render_vertical(vpath, info, v_offset, dur, mastered, header_png, p, vcfg, (vw, vh))
-    files["vertical"] = p
+    if job.get("edit") == "sunset":
+        from . import sunset
+        files = sunset.render(vpath, info, v_offset, dur, mastered, out, job, log)
+    else:
+        files = default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, fade)
 
     # ---- post texts + state --------------------------------------------------------
     posts = meta.posts(job, cfg)
@@ -322,3 +295,48 @@ def check_approved(job_path) -> dict:
         if file_hash(Path(v)) != st["approved_hashes"].get(k):
             raise SystemExit(f"{v} changed after approval; review and approve again.")
     return st
+
+
+def default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, fade):
+    work = out / "work"
+    vcfg = cfg["video"]
+    song, artist = job["song"], job["artist"]
+    subtitle = vcfg["subtitle"].format(artist=artist, song=song)
+    fonts = vcfg.get("fonts") or {}
+    variants = vcfg["variants"]
+    lw, lh = variants["landscape"]
+    vw, vh = variants["vertical"]
+    title_png = work / "title_landscape.png"
+    titles.title_overlay((lw, lh), song, subtitle, fonts).save(title_png)
+
+    dw, dh = info.display_size
+    fg_h = int(round(vw * dh / dw / 2)) * 2
+    top = (vh - fg_h) // 2
+    header_png = work / "title_vertical.png"
+    titles.vertical_header((vw, vh), top, song, subtitle, fonts).save(header_png)
+
+    # cover frame: sharpest frame in the second half (the solo), never the faded end
+    lo = v_offset + 0.35 * dur
+    hi = v_offset + (fade.start - start if fade.start - start > 0.5 * dur else 0.8 * dur)
+    tf = video.best_frame_time(vpath, info, max(lo, 0), min(hi, info.duration - 0.5))
+    frame_jpg = work / "cover_frame.jpg"
+    video.grab_frame(vpath, info, tf, frame_jpg, vcfg)
+    frame = Image.open(frame_jpg)
+    tagline = job.get("cover_tagline", job["caption"].get("body", ""))
+    for nm, size in [("cover_16x9.jpg", (1920, 1080)), ("cover_3x4.jpg", (1080, 1440)),
+                     ("cover_9x16.jpg", (1080, 1920))]:
+        titles.cover(frame, size, song, subtitle, tagline, fonts).save(out / nm, quality=93)
+    log(f"covers written (frame at video t={tf:.1f}s)")
+
+    # ---- video renders -----------------------------------------------------------
+    base = f"{song}-{artist}"
+    files = {}
+    p = out / f"{base}_16x9.mp4"
+    log(f"rendering {p.name} ...")
+    video.render_landscape(vpath, info, v_offset, dur, mastered, title_png, p, vcfg, (lw, lh))
+    files["landscape"] = p
+    p = out / f"{base}_9x16.mp4"
+    log(f"rendering {p.name} ...")
+    video.render_vertical(vpath, info, v_offset, dur, mastered, header_png, p, vcfg, (vw, vh))
+    files["vertical"] = p
+    return files

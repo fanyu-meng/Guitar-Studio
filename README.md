@@ -22,6 +22,22 @@
 | 文案 | 每个平台按各自限制生成标题、正文和 hashtag（常用：电吉他、电吉他solo、摇滚 + 歌手 + 歌名 + 每首歌另配的好玩标签） |
 | 发布 | **先人工确认**：`gcs approve` 之后才允许发布。发布前逐个核对登录的账号名，对不上就不传 |
 
+## 《黄昏》精剪版（2026-12-13）
+
+此工作树位于原项目的 `黄昏/studio/`。本次拍摄使用 iPhone 横屏 HLG 原片，另有一份 REAPER 导出的 24 位未母带混音。精剪版全部输出在本工作树的 `export/`。原工程下的同名成片是旧版。
+
+从本工作树根目录复现本次导出（macOS、命令行开发工具、系统行楷与苹方字体）：
+
+```bash
+../../.venv/bin/python tools/restore_sunset.py
+../../.venv/bin/python -m gcs make songs/2026-12-13-黄昏.yaml --mix export/work/restored.wav
+```
+
+- `tools/restore_sunset.py` 从 `../黄昏/export/work/gcs_mix.wav` 读取旧混音，以原始单声道录音做相消校验，只补回额外包络削弱的吉他。保留 REAPER 原有的渐弱和伴奏。
+- `sync_check: spectrum` 复核起音互相关。吉他素材的起始偏移为 2 秒，必须使用工程时间轴。各段测量值随状态保存在 `export/state.json`。
+- `edit: sunset` 启用本次拍摄的镜头表、色彩和字幕，横竖两版共用解码帧。其他歌曲仍走默认剪辑流程。
+- 审片后沿用下方确认和发布流程。在此工作树中可用 `../../.venv/bin/python -m gcs` 代替 `.venv/bin/gcs`，确保加载当前分支。
+
 ## 每次的流程
 
 1. 在 REAPER 里录好（工程里有伴奏轨 + 吉他轨），手机视频放进工程文件夹（或 ~/Downloads）。

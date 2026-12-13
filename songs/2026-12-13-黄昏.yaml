@@ -1,24 +1,29 @@
 # One file per video. `gcs make songs/2026-12-13-黄昏.yaml`
 song: 黄昏
 artist: 周传雄
-song_en: Huang Hun (Dusk)
+song_en: Huang Hun (Sunset)
 artist_en: Steve Chou
 
-rpp: "~/Documents/REAPER Media/黄昏/黄昏.RPP"
+rpp: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/黄昏/黄昏.RPP"
 # File name or path. A bare name is looked up in the project folder, then
 # ~/Downloads, ~/Movies and ~/Desktop. "auto" = newest video in the project folder.
-video: IMG_3017.MOV
+video: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/IMG_3017.MOV"
 
 caption:
   title: "黄昏 - 周传雄｜吉他🎸solo"
   body: "暴露年龄的歌"
 
-description_en: "Huang Hun (Dusk) by Steve Chou, electric guitar solo cover on my Telecaster."
+description_en: "Huang Hun (Sunset) by Steve Chou, electric guitar solo cover on my Telecaster."
 
 tags_extra: [周传雄黄昏, 暴露年龄, 华语经典老歌, 怀旧金曲, 80后的青春, 老歌新弹, Telecaster]
-tags_extra_en: [SteveChou, mandopop, cpop, telecaster, throwback]
+tags_extra_en: [Mandopop, Telecaster, Throwback, ChinesePop, Sunset]
 
-# Optional overrides (uncomment if the automatic choice is wrong):
-# tracks: {guitar: ["^Guitar$"]}
-# sync_offset: 5.30          # video time (s) at which REAPER t=0 happens
-# fade: {start: 58.0, end: 66.0}
+# The backing name contains "Guitar" and "solo". REAPER's Track 2 is the real take.
+tracks: {guitar: ["^Track 2$"]}
+# Track 2 already fades from 27.01 through 53.14 s. Keep that performance curve.
+fade: {start: 52.0, end: 53.14}
+loudness: {fade_in: 0.3, fade_out: 3.5, true_peak: -1.7}
+# The take starts two seconds into the WAV. Measure against the project timeline.
+sync_check: spectrum
+edit: sunset
+output: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/studio/export"
