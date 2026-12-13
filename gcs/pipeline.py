@@ -33,6 +33,16 @@ def deep_merge(a: dict, b: dict) -> dict:
     return out
 
 
+LOCALES = ("en", "zh")
+
+
+def localized(value, locale: str):
+    """{en: ..., zh: ...} -> the entry for `locale` (falls back to en); anything else unchanged."""
+    if isinstance(value, dict) and value and set(value) <= set(LOCALES):
+        return value.get(locale, value.get("en"))
+    return value
+
+
 def load_job(job_path: str | Path) -> tuple[dict, dict]:
     job_path = Path(job_path)
     defaults = yaml.safe_load((REPO / "config" / "defaults.yaml").read_text(encoding="utf-8"))
@@ -42,7 +52,53 @@ def load_job(job_path: str | Path) -> tuple[dict, dict]:
     job = yaml.safe_load(job_path.read_text(encoding="utf-8"))
     job["_path"] = str(job_path.resolve())
     cfg = deep_merge(defaults, {k: v for k, v in job.items() if k in defaults and isinstance(v, dict)})
+    cfg["locale"] = job.get("locale") or cfg.get("locale") or "en"
+    if cfg["locale"] not in LOCALES:
+        raise SystemExit(f"locale must be one of {LOCALES}, not {cfg['locale']!r}")
     return job, cfg
+
+
+def load_project(job: dict):
+    """REAPER project (`rpp:`) or exported stems (`stems:`)."""
+    if job.get("stems"):
+        from .stems import StemsProject
+        return StemsProject(job["stems"], Path(job["_path"]).parent)
+    if not job.get("rpp"):
+        raise SystemExit("the song yaml needs `rpp:` (REAPER project) or `stems:` (exported audio)")
+    return rpp.Project(job["rpp"])
+
+
+def project_dir(job: dict) -> Path:
+    """Folder that holds the recording (video lookup, default export folder)."""
+    if job.get("project_dir"):
+        return Path(job["project_dir"]).expanduser()
+    if job.get("rpp"):
+        return Path(job["rpp"]).expanduser().parent
+    return Path(job["_path"]).parent
+
+
+def pick_tracks(project, cfg: dict):
+    """(guitar tracks, backing tracks) by the name patterns in cfg.tracks."""
+    audible = [t for t in project.audible_tracks() if t.items]
+    guitar = [t for t in project.find_tracks(cfg["tracks"]["guitar"]) if t in audible]
+    if cfg["tracks"].get("backing"):
+        backing = [t for t in project.find_tracks(cfg["tracks"]["backing"]) if t in audible and t not in guitar]
+    else:
+        backing = [t for t in audible if t not in guitar]
+    if not guitar:
+        raise SystemExit("No guitar track found. Set tracks.guitar in the song yaml.\n" + project.summary())
+    return guitar, backing
+
+
+def edit_template(job_path) -> str:
+    """An `edit:` skeleton: keyframes on the guitar's phrase starts, full-frame crops."""
+    from . import reframe
+    job, cfg = load_job(job_path)
+    project = load_project(job)
+    guitar, _ = pick_tracks(project, cfg)
+    g = audio.mix_tracks(project, guitar, audio.SR)
+    info = video.probe(resolve_video(job, project_dir(job)))
+    return reframe.template(reframe.phrase_starts(g, audio.SR), *info.display_size, round(info.fps))
 
 
 def resolve_video(job: dict, project_dir: Path) -> Path:
@@ -112,22 +168,15 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
          only_audio: bool = False) -> dict:
     t_start = time.time()
     job, cfg = load_job(job_path)
-    project = rpp.Project(job["rpp"])
-    pdir = project.path.parent
+    project = load_project(job)
+    pdir = project_dir(job)
     out = output_dir(job, pdir)
     work = out / "work"
     work.mkdir(exist_ok=True)
     report: dict = {"job": job["_path"], "rpp": str(project.path)}
 
     # ---- tracks -----------------------------------------------------------
-    audible = [t for t in project.audible_tracks() if t.items]
-    guitar = [t for t in project.find_tracks(cfg["tracks"]["guitar"]) if t in audible]
-    if cfg["tracks"].get("backing"):
-        backing = [t for t in project.find_tracks(cfg["tracks"]["backing"]) if t in audible and t not in guitar]
-    else:
-        backing = [t for t in audible if t not in guitar]
-    if not guitar:
-        raise SystemExit("No guitar track found. Set tracks.guitar in the song yaml.\n" + project.summary())
+    guitar, backing = pick_tracks(project, cfg)
     log(f"guitar tracks: {[t.name for t in guitar]}; backing: {[t.name for t in backing]}")
     report["tracks"] = {"guitar": [t.name for t in guitar], "backing": [t.name for t in backing]}
 
@@ -140,24 +189,28 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     fcfg = cfg["fade"]
     g_last_raw = audio.last_sound(g_dry, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     fade = None
-    if "start" in fcfg and "end" in fcfg:
+    if fcfg["mode"] == "curve":
+        fade = audio.curve_fade(fcfg["points"], fcfg.get("slopes"))
+    elif "start" in fcfg and "end" in fcfg:
         fade = audio.synthetic_fade(fcfg["start"], fcfg["end"] - fcfg["start"], fcfg["floor_db"])
         fade.detected = True
     elif fcfg["mode"] == "follow_backing" and backing:
         fade = audio.detect_fade_out(b_dry, sr, floor_db=fcfg["floor_db"])
-    follow = fade is not None
+    follow = fade is not None           # guitar-only fade (else: whole mix, fallback)
     if fade is None:
         L = fcfg["fallback_length"]
         fade = audio.synthetic_fade(max(g_last_raw - L, 0), L, fcfg["floor_db"])
     log(fade.describe())
-    report["fade"] = {"start": fade.start, "end": fade.end, "follows_backing": follow}
+    report["fade"] = {"start": fade.start, "end": fade.end, "mode": fcfg["mode"], "guitar_only": follow}
 
     # ---- where does the video end? -------------------------------------------
     t = np.arange(len(g_dry)) / sr
     g_faded = g_dry * fade.gain_at(t)[:, None].astype(np.float32)
     g_end = audio.last_sound(g_faded, sr, rel_db=cfg["timeline"]["guitar_end_rel_db"])
     start = float(cfg["timeline"]["start"])
-    end = min(g_end + cfg["timeline"]["tail"], project.end + cfg["timeline"]["tail"])
+    end_at = cfg["timeline"].get("end", "guitar")    # guitar | fade | <project seconds>
+    tail_from = fade.end if end_at == "fade" else g_end if end_at == "guitar" else float(end_at)
+    end = min(tail_from, project.end) + cfg["timeline"]["tail"]
     dur = end - start
     log(f"guitar ends at {g_end:.2f}s -> video {start:.2f}s .. {end:.2f}s ({dur:.1f}s)")
     report["timeline"] = {"start": start, "end": end, "guitar_end": g_end}
@@ -165,9 +218,16 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     # ---- final mix -------------------------------------------------------------
     if mix_file:
         mix = audio.load(mix_file, sr)
-        log(f"using provided mix {mix_file} (fade applied to the whole mix)")
-        mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
+        if follow and fcfg.get("printed"):
+            log(f"using {mix_file}; fade.printed: the guitar fade is already in this mix")
+        else:
+            log(f"using provided mix {mix_file} (fade applied to the whole mix)")
+            mix = mix * fade.gain_at(np.arange(len(mix)) / sr)[:, None].astype(np.float32)
         source = "provided"
+    elif not getattr(project, "is_rpp", True):
+        log("mixing the exported stems")
+        mix = (g_faded + b_dry) if follow else (g_dry + b_dry) * fade.gain_at(t)[:, None].astype(np.float32)
+        source = "stems"
     elif not no_reaper and Path(cfg["reaper"]["binary"]).exists():
         wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow)
         mix = audio.load(wav, sr)
@@ -224,6 +284,14 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
         ref = (g_dry if label == "guitar" else g_dry + b_dry).mean(axis=1)
         sres = sync.check_drift(va, ref, sr, sres)
         log(f"sync: {sres.describe()} [{label}]")
+        if job.get("sync_check") == "spectrum":
+            check = sync.find_spectral_offset(va, g_dry, sr)
+            log(f"spectrum: {check.describe()} [{len(check.local_offsets)} windows]")
+            if check.confidence <= 1.5 or abs(check.offset - sres.offset) > 1/info.fps:
+                raise RuntimeError("Independent sync check failed. Review the timeline offset.")
+            report["onset_sync"] = {"offset": sres.offset, "confidence": sres.confidence}
+            report["spectral_windows"] = check.local_offsets
+            sres = check
         if sres.confidence < 1.4:
             log("!! low sync confidence. Check the preview; set sync_offset to override.")
         if sres.drift_ppm and abs(sres.drift_ppm) * dur * 1e-6 > 0.02:
@@ -232,9 +300,68 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     v_offset = sres.offset + start           # video time of the first output frame
 
     # ---- titles & covers ---------------------------------------------------------
+    if job.get("edit"):
+        from . import reframe
+        files = reframe.render(vpath, info, v_offset, dur, mastered, out, job, cfg, log)
+    else:
+        files = default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, fade)
+
+    # ---- post texts + state --------------------------------------------------------
+    posts = meta.posts(job, cfg)
+    (out / "posts.json").write_text(json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "posts.md").write_text(meta.as_markdown(posts, cfg["accounts"], cfg["locale"]), encoding="utf-8")
+    report["files"] = {k: str(v) for k, v in files.items()}
+    report["final_loudness"] = master.measure(files["landscape"]).__dict__
+    report["elapsed_s"] = round(time.time() - t_start, 1)
+    state = {"status": "rendered", "approved": False,
+             "hashes": {k: file_hash(v) for k, v in files.items()}, "report": report}
+    (out / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"done in {report['elapsed_s']}s -> {out}")
+    log("REVIEW the videos, then: gcs approve <song.yaml>   (publishing is blocked until then)")
+    return report
+
+
+def file_hash(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def state_path(job_path) -> Path:
+    job, _ = load_job(job_path)
+    return output_dir(job, project_dir(job)) / "state.json"
+
+
+def approve(job_path) -> dict:
+    sp = state_path(job_path)
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    st["approved"] = True
+    st["approved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    st["approved_hashes"] = {k: file_hash(Path(v)) for k, v in st["report"]["files"].items()}
+    sp.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+    return st
+
+
+def check_approved(job_path) -> dict:
+    sp = state_path(job_path)
+    if not sp.exists():
+        raise SystemExit("Nothing rendered yet: run `gcs make` first.")
+    st = json.loads(sp.read_text(encoding="utf-8"))
+    if not st.get("approved"):
+        raise SystemExit("Not approved yet. Review the videos, then run `gcs approve <song.yaml>`.")
+    for k, v in st["report"]["files"].items():
+        if file_hash(Path(v)) != st["approved_hashes"].get(k):
+            raise SystemExit(f"{v} changed after approval; review and approve again.")
+    return st
+
+
+def default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, fade):
+    work = out / "work"
     vcfg = cfg["video"]
     song, artist = job["song"], job["artist"]
-    subtitle = vcfg["subtitle"].format(artist=artist, song=song)
+    subtitle = localized(vcfg["subtitle"], cfg["locale"]).format(artist=artist, song=song)
     fonts = vcfg.get("fonts") or {}
     variants = vcfg["variants"]
     lw, lh = variants["landscape"]
@@ -272,53 +399,4 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     log(f"rendering {p.name} ...")
     video.render_vertical(vpath, info, v_offset, dur, mastered, header_png, p, vcfg, (vw, vh))
     files["vertical"] = p
-
-    # ---- post texts + state --------------------------------------------------------
-    posts = meta.posts(job, cfg)
-    (out / "posts.json").write_text(json.dumps(posts, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "posts.md").write_text(meta.as_markdown(posts, cfg["accounts"]), encoding="utf-8")
-    report["files"] = {k: str(v) for k, v in files.items()}
-    report["final_loudness"] = master.measure(files["landscape"]).__dict__
-    report["elapsed_s"] = round(time.time() - t_start, 1)
-    state = {"status": "rendered", "approved": False,
-             "hashes": {k: file_hash(v) for k, v in files.items()}, "report": report}
-    (out / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    log(f"done in {report['elapsed_s']}s -> {out}")
-    log("REVIEW the videos, then: gcs approve <song.yaml>   (publishing is blocked until then)")
-    return report
-
-
-def file_hash(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def state_path(job_path) -> Path:
-    job, _ = load_job(job_path)
-    return output_dir(job, Path(job["rpp"]).expanduser().parent) / "state.json"
-
-
-def approve(job_path) -> dict:
-    sp = state_path(job_path)
-    st = json.loads(sp.read_text(encoding="utf-8"))
-    st["approved"] = True
-    st["approved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    st["approved_hashes"] = {k: file_hash(Path(v)) for k, v in st["report"]["files"].items()}
-    sp.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
-    return st
-
-
-def check_approved(job_path) -> dict:
-    sp = state_path(job_path)
-    if not sp.exists():
-        raise SystemExit("Nothing rendered yet: run `gcs make` first.")
-    st = json.loads(sp.read_text(encoding="utf-8"))
-    if not st.get("approved"):
-        raise SystemExit("Not approved yet. Review the videos, then run `gcs approve <song.yaml>`.")
-    for k, v in st["report"]["files"].items():
-        if file_hash(Path(v)) != st["approved_hashes"].get(k):
-            raise SystemExit(f"{v} changed after approval; review and approve again.")
-    return st
+    return files

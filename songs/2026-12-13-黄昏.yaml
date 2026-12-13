@@ -1,24 +1,183 @@
 # One file per video. `gcs make songs/2026-12-13-黄昏.yaml`
 song: 黄昏
 artist: 周传雄
-song_en: Huang Hun (Dusk)
+song_en: Huang Hun (Sunset)
 artist_en: Steve Chou
 
-rpp: "~/Documents/REAPER Media/黄昏/黄昏.RPP"
+rpp: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/黄昏/黄昏.RPP"
 # File name or path. A bare name is looked up in the project folder, then
 # ~/Downloads, ~/Movies and ~/Desktop. "auto" = newest video in the project folder.
-video: IMG_3017.MOV
+video: "~/Documents/AIAgent_Playground/GuitarStudio/黄昏/IMG_3017.MOV"
 
 caption:
   title: "黄昏 - 周传雄｜吉他🎸solo"
   body: "暴露年龄的歌"
 
-description_en: "Huang Hun (Dusk) by Steve Chou, electric guitar solo cover on my Telecaster."
+description_en: "Huang Hun (Sunset) by Steve Chou, electric guitar solo cover on my Telecaster."
 
 tags_extra: [周传雄黄昏, 暴露年龄, 华语经典老歌, 怀旧金曲, 80后的青春, 老歌新弹, Telecaster]
-tags_extra_en: [SteveChou, mandopop, cpop, telecaster, throwback]
+tags_extra_en: [Mandopop, Telecaster, Throwback, ChinesePop, Sunset]
 
-# Optional overrides (uncomment if the automatic choice is wrong):
-# tracks: {guitar: ["^Guitar$"]}
-# sync_offset: 5.30          # video time (s) at which REAPER t=0 happens
-# fade: {start: 58.0, end: 66.0}
+# The backing name contains "Guitar" and "solo". REAPER's Track 2 is the real take.
+tracks: {guitar: ["^Track 2$"]}
+# Guitar-only fade drawn by hand: 0 dB at 39.5 s (just before the backing starts
+# fading at 40.25 s), -9/-18/-30 dB, silent at 50.5 s. `printed`: a mix passed
+# with --mix already contains it (REAPER renders get it as a track envelope).
+fade:
+  mode: curve
+  points: [[39.5, 0], [44.5, -9], [47.0, -18], [49.0, -30], [50.5, -inf]]
+  slopes: [0.0, -0.116, -0.053, -0.026, 0.0]     # linear gain / s; omit for automatic
+  printed: true
+timeline: {tail: 0.5, end: fade}
+loudness: {fade_in: 0.3, fade_out: 3.5, true_peak: -1.7}
+# The take starts two seconds into the WAV. Measure against the project timeline.
+sync_check: spectrum
+
+edit:
+  # One iPhone take (1080p30 HLG) cut like a multi-camera edit. Times: project seconds.
+  grade: natural          # gentle HLG->SDR curve that keeps skin tones (HLG sources)
+  fps: 30
+  fade: {in: 0.46, out: 3.14, black_tail: 0.26}
+  title:
+    font: Xingkai.ttc     # macOS downloadable font; any font file name or path works
+    artist_font: PingFang.ttc
+    artist_font_index: 7
+    ornament: sun
+    fade_in: [0.12, 1.10]
+    fade_out: [3.8, 5.02]
+    rise: 22
+  covers:
+    - {name: 16x9, size: [1920, 1080], source_t: 42.07, crop: [1004, 571, 1824], title: {at: [102, 60], width: 493}}
+    - {name: 9x16, size: [1080, 1920], source_t: 65.5, crop: [761, 544, 584], title: {at: [69, 71], width: 413}}
+    - {name: 3x4, size: [1080, 1440], source_t: 65.5, crop: [701, 540, 774], title: {at: [64, 60], width: 394}}
+  landscape:
+    size: [1920, 1080]
+    title: {at: [112, 86], width: 383}
+    layout:
+      crop:              # [t, [centre_x, centre_y, width]]; repeated t = hard cut
+        - [0.0, [936, 589, 1738]]
+        - [8.8, [860, 625, 1560]]
+        - [8.8, [738, 716, 1104]]
+        - [14.9, [782, 686, 1214]]
+        - [14.9, [961, 592, 1730]]
+        - [20.73, [985, 597, 1698]]
+        - [20.73, [819, 685, 1236]]
+        - [25.27, [878, 672, 1288]]
+        - [25.27, [1018, 595, 1714]]
+        - [31.43, [977, 617, 1624]]
+        - [31.43, [1035, 650, 1450]]
+        - [36.23, [1097, 639, 1520]]
+        - [36.23, [940, 596, 1710]]
+        - [41.13, [953, 599, 1690]]
+        - [41.13, [821, 718, 1128]]
+        - [47.16, [800, 682, 1240]]
+        - [47.16, [865, 647, 1440]]
+        - [53.0, [966, 594, 1726]]
+  vertical:
+    size: [1080, 1920]
+    title: {at: [98, 145], width: 479}
+    layout: solo
+    segments:            # neck + picking hand while the left hand plays high up
+      - {from: 16.73, to: 20.73, layout: split}
+      - {from: 25.25, to: 36.20, layout: split}
+  layouts:
+    solo:
+      bottom: 1078       # crop's lower edge stays on source row 1078
+      x:
+        - [0, 635]
+        - [1.6, 611]
+        - [2.62, 617]
+        - [3.1, 648]
+        - [4.23, 893]
+        - [5.55, 732]
+        - [7.2, 702]
+        - [8.63, 719]
+        - [10.03, 735]
+        - [11.3, 702]
+        - [12.69, 679]
+        - [13.84, 692]
+        - [14.98, 773]
+        - [16.71, 791]
+        - [20.67, 790]
+        - [22.31, 755]
+        - [25.2, 811]
+        - [36.2, 782]
+        - [37.45, 747]
+        - [38.99, 868]
+        - [40.03, 756]
+        - [41.46, 887]
+        - [42.7, 880]
+        - [44.83, 820]
+        - [46.55, 809]
+        - [48.05, 838]
+        - [49.55, 805]
+        - [50.72, 748]
+        - [51.15, 765]
+        - [52.3, 829]
+      w:
+        - [0, 579]
+        - [5, 558]
+        - [12, 577]
+        - [16, 571]
+        - [25, 577]
+        - [36.2, 565]
+        - [38.6, 527]
+        - [41.1, 530]
+        - [46.1, 541]
+        - [49.5, 569]
+        - [52, 557]
+    split:
+      background: [11, 12, 16]
+      panels:
+        - at: [0, 0]
+          size: [1080, 1048]
+          x:
+            - [16.65, 1130]
+            - [17.65, 1149]
+            - [19.28, 1151]
+            - [20.2, 1198]
+            - [20.73, 1103]
+            - [25.2, 1145]
+            - [26.42, 1174]
+            - [29.5, 1210]
+            - [30.75, 1198]
+            - [31.59, 1278]
+            - [32.54, 1153]
+            - [33.22, 1130]
+            - [34.6, 1190]
+            - [35.2, 1245]
+            - [35.79, 1352]
+            - [36.24, 1215]
+          y:
+            - [16.7, 554]
+            - [20.73, 562]
+            - [25.2, 528]
+            - [26.48, 465]
+            - [27.95, 552]
+            - [31.0, 560]
+            - [31.7, 524]
+            - [33.0, 553]
+            - [35.0, 552]
+            - [35.7, 471]
+            - [36.2, 547]
+          w:
+            - [16.7, 703]
+            - [18.8, 646]
+            - [20.6, 742]
+            - [25.2, 655]
+            - [28.8, 716]
+            - [31.6, 752]
+            - [33.7, 702]
+            - [35.72, 849]
+            - [36.2, 861]
+        - at: [0, 1056]
+          size: [1080, 864]
+          x:
+            - [16.7, 532]
+            - [19.8, 516]
+            - [25.2, 562]
+            - [29.6, 574]
+            - [33.0, 511]
+            - [36.2, 551]
+          y: 712
+          w: 658

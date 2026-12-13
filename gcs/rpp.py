@@ -199,6 +199,8 @@ def _source_file(src: Node | None, base: Path) -> tuple[Path | None, str, float]
 
 
 class Project:
+    is_rpp = True
+
     def __init__(self, path: str | Path):
         self.path = Path(path).expanduser()
         self.text = self.path.read_text(encoding="utf-8", errors="replace")

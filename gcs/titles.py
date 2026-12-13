@@ -175,3 +175,93 @@ def cover(frame: Image.Image, size, song, subtitle, tagline: str = "", fonts: di
     band = _text_block((w, top), lines, anchor="cc")
     img.alpha_composite(band, (0, 0))
     return img.convert("RGB")
+
+
+# --------------------------------------------------------------------------
+# "brush" lettering for keyframed edits (reframe.py): a large calligraphic
+# song name, characters stepping down to the right, the artist underneath and
+# an optional ornament. Non-CJK or long names fall back to one line.
+# --------------------------------------------------------------------------
+
+FONT_DIRS = [Path("/System/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
+             Path("/Library/Fonts"), Path("~/Library/Fonts").expanduser(),
+             Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), Path("~/.fonts").expanduser(),
+             Path("C:/Windows/Fonts")]
+
+
+def font_file(name: str, size: int, index: int = 0, fallback=TITLE_FONTS) -> ImageFont.FreeTypeFont:
+    """A font by file name (searched in system font folders) or path; falls back to `fallback`."""
+    p = Path(name).expanduser()
+    cands = [p] if p.is_absolute() else []
+    for d in FONT_DIRS:
+        cands.append(d / name)
+    # macOS downloadable fonts (Xingkai, Kaiti, ...) live in MobileAsset folders
+    cands += list(Path("/System/Library").glob("AssetsV2/com_apple_MobileAsset_Font*/*.asset/AssetData/" + name))
+    for d in FONT_DIRS[4:7]:
+        if d.exists():
+            cands += list(d.rglob(name))
+    for f in cands:
+        if f.is_file():
+            try:
+                return ImageFont.truetype(str(f), size, index=index)
+            except OSError:
+                continue
+    return find_font(fallback, size)
+
+
+def _is_cjk(s: str) -> bool:
+    return all("\u2e80" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff" for ch in s)
+
+
+def _ornament_sun(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int = 187):
+    """A red-orange sun with a few fine breaks near the horizon."""
+    for y in range(-r, r):
+        if any(lo <= y <= hi for lo, hi in [(95, 99), (125, 132), (151, 163), (176, 191)]):
+            continue
+        half = (r * r - y * y) ** .5
+        a = (y + r) / (2 * r)
+        d.line((cx - half, cy + y, cx + half, cy + y), fill=(255 - int(a * 36), 150 - int(a * 94), 68 - int(a * 25), 252))
+
+
+def lettering(song: str, artist: str, width: int, spec: dict | None = None,
+              fonts: dict | None = None) -> Image.Image:
+    """Title art (RGBA) scaled to `width` px.
+
+    spec: {font: Xingkai.ttc, font_index: 0, artist_font: PingFang.ttc,
+           artist_font_index: 7, color: [255, 247, 224], ornament: sun | none}
+    """
+    spec = spec or {}
+    fonts = fonts or {}
+    ink = tuple(spec.get("color", (255, 247, 224)))
+    big = font_file(fonts.get("title") or spec.get("font", "Xingkai.ttc"), 635, spec.get("font_index", 0))
+    small = font_file(fonts.get("text") or spec.get("artist_font", "PingFang.ttc"), 106,
+                      spec.get("artist_font_index", 7), TEXT_FONTS)
+    stepped = _is_cjk(song) and 1 <= len(song) <= 4
+    if stepped:
+        n = len(song)
+        im = Image.new("RGBA", (max(1350, 62 + 555 * n + 120), 960))
+        d = ImageDraw.Draw(im)
+        if spec.get("ornament", "none") == "sun":
+            _ornament_sun(d, 62 + 555 * n - 117, 245)
+        for i, char in enumerate(song):
+            bbox = big.getbbox(char)
+            d.text((62 + 555 * i - bbox[0], 107 - 34 * i - bbox[1]), char, font=big, fill=ink)
+        mid = 649 + 555 * (n - 2) / 2       # centred under the stepped name
+    else:
+        tw = big.getbbox(song)
+        im = Image.new("RGBA", (tw[2] - tw[0] + 200, 960))
+        d = ImageDraw.Draw(im)
+        if spec.get("ornament", "none") == "sun":
+            _ornament_sun(d, im.width - 260, 245)
+        d.text((62 - tw[0], 107 - tw[1]), song, font=big, fill=ink)
+        mid = im.width / 2
+    if _is_cjk(artist):
+        advance = 158
+        x = mid - (len(artist) - 1) * advance / 2
+        for char in artist:
+            d.text((x, 800), char, font=small, fill=ink, anchor="mm")
+            x += advance
+    else:
+        d.text((mid, 800), artist, font=small, fill=ink, anchor="mm")
+    im = im.crop(im.getbbox())
+    return im.resize((width, round(im.height * width / im.width)), Image.Resampling.LANCZOS)

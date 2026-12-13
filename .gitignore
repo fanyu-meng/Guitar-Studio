@@ -9,3 +9,11 @@ export/
 *.mov
 *.MOV
 *.wav
+.DS_Store
+.gcs/
+*.RPP
+*.rpp-bak
+*.reapeaks
+*.m4v
+*.mp3
+*.m4a

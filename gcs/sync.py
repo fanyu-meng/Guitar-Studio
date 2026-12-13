@@ -117,3 +117,100 @@ def check_drift(video_audio: np.ndarray, ref: np.ndarray, sr: int, base: SyncRes
         slope = np.polyfit(t, o, 1)[0]
         base.drift_ppm = float(slope * 1e6)
     return base
+
+
+def _spectral_frames(x: np.ndarray, sr: int, hop: int) -> np.ndarray:
+    """Whitened log spectra at 10 ms intervals. Silent frames have zero weight."""
+    m = x.mean(axis=1) if x.ndim == 2 else x
+    size = round(0.1 * sr)
+    if len(m) < size:
+        return np.empty((0, 0), np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(m, size)[::hop]
+    win = np.hanning(size).astype(np.float32)
+    lo, hi = np.searchsorted(np.fft.rfftfreq(size, 1 / sr), [100, 4000])
+    z = np.empty((len(frames), hi - lo), np.float32)
+    for i in range(0, len(frames), 256):
+        fft = np.fft.rfft(frames[i:i + 256] * win, axis=1)
+        z[i:i + 256] = np.abs(fft[:, lo:hi])
+    level = np.linalg.norm(z, axis=1)
+    active = level > level.max() * 0.015  # reject quiet handling noise (~-36 dB)
+    if not active.any():
+        return np.empty((0, 0), np.float32)
+
+    # Suppress the noise floor, then remove frame gain and fixed mic/amp colour.
+    np.log(z + 0.2 * z[active].mean(axis=0) + 1e-5, out=z)
+    z -= z.mean(axis=1, keepdims=True)
+    z -= z[active].mean(axis=0)
+    z /= z[active].std(axis=0) + 0.01
+    z[~active] = 0
+    z /= np.maximum(np.linalg.norm(z, axis=1, keepdims=True), 1e-6)
+    return z
+
+
+def _spectral_match(a: np.ndarray, b: np.ndarray, step: float, origin: int,
+                    max_lag: float | None) -> tuple[float, float]:
+    """Sum cosine similarities for each lag, without building a frame-pair matrix."""
+    nfft = 1 << (len(a) + len(b) - 2).bit_length()
+    cross = np.zeros(nfft // 2 + 1, np.complex128)
+    for i in range(0, a.shape[1], 32):
+        x = np.fft.rfft(a[:, i:i + 32], nfft, axis=0)
+        y = np.fft.rfft(b[:, i:i + 32], nfft, axis=0)
+        cross += np.sum(x * y.conj(), axis=1)
+    lags = np.arange(1 - len(b), len(a))
+    scores = np.fft.irfft(cross, nfft)[lags]
+    times = (lags + origin) * step
+    if max_lag is not None:
+        scores[np.abs(times) > max_lag] = -np.inf
+    i = int(np.argmax(scores))
+    peak = scores[i]
+    # Unrelated clips can have a large ratio between two negligible peaks.
+    if peak < 0.05 * max(1, np.count_nonzero(b.any(axis=1))):
+        return 0.0, 0.0
+    competitors = scores[np.abs(lags - lags[i]) * step > 0.25]
+    second = competitors.max(initial=0.0)
+    confidence = float(peak / second) if second > 0 else 0.0
+    offset = times[i]
+    if 0 < i < len(scores) - 1:
+        left, right = scores[i - 1], scores[i + 1]
+        curvature = 2 * peak - left - right
+        if np.isfinite(curvature) and curvature > 0:
+            offset += step * (right - left) / (2 * curvature)
+    return float(offset), confidence
+
+
+def find_spectral_offset(video_audio: np.ndarray, ref: np.ndarray, sr: int,
+                         max_lag: float | None = None) -> SyncResult:
+    """Cross-check onset sync using the note sequence, including held notes.
+
+    Use the project-aligned guitar stem, not the untrimmed source take.
+    Local offsets are (project time, video minus project time, peak ratio)
+    in five-second windows searched within 2.5 seconds of the global match.
+    """
+    hop = max(1, round(sr * 0.01))
+    step = hop / sr
+    a = _spectral_frames(video_audio, sr, hop)
+    b = _spectral_frames(ref, sr, hop)
+    if not len(a) or not len(b):
+        return SyncResult(0.0, 0.0, local_offsets=[])
+    offset, confidence = _spectral_match(a, b, step, 0, max_lag)
+    result = SyncResult(offset, confidence, local_offsets=[])
+    active = np.flatnonzero(b.any(axis=1))
+    if not confidence or not len(active):
+        return result
+    lag, radius, width = round(offset / step), round(2.5 / step), round(5 / step)
+    first = round(int(active[0] * step) / step)
+    points = []
+    for start in range(first, active[-1] + 1, width):
+        stop = min(start + width, active[-1] + 1)
+        lo, hi = max(0, start + lag - radius), min(len(a), stop + lag + radius)
+        if hi <= lo or np.count_nonzero(b[start:stop].any(axis=1)) * step < 1:
+            continue
+        local, ratio = _spectral_match(a[lo:hi], b[start:stop], step, lo - start, max_lag)
+        if ratio > 0:
+            points.append((start * step, local, ratio))
+    result.local_offsets = points
+    reliable = [(t, o) for t, o, r in points if r > 1.3 and abs(o - offset) < 0.05]
+    if len(reliable) >= 3:
+        times, offsets = zip(*reliable)
+        result.drift_ppm = float(np.polyfit(times, offsets, 1)[0] * 1e6)
+    return result

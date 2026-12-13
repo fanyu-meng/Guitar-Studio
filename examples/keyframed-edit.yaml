@@ -1,0 +1,40 @@
+# A keyframed edit in its own file. Use it from a song file with
+#   edit: keyframed-edit.yaml            (path relative to the song file)
+# Generate a starting point with cuts on your phrases:
+#   gcs edit-template <song.yaml> > my-edit.yaml
+# Times are project seconds; crops are [centre_x, centre_y, width] in source
+# pixels (top-left origin). Keys ease into each other; a repeated time is a cut.
+fps: 30
+grade: ffmpeg                   # natural = gentle HLG->SDR for iPhone HDR; ffmpeg = tone-map chain
+fade: {in: 0.5, out: 2.5, black_tail: 0.2}
+title:
+  font: Georgia.ttf             # any font file name (system folders) or path
+  fade_in: [0.2, 1.2]
+  fade_out: [4.0, 5.0]
+covers:
+  - {name: 16x9, size: [1920, 1080], t: 30.0, crop: [960, 540, 1920], title: {at: [100, 70], width: 520}}
+  - {name: 9x16, size: [1080, 1920], t: 30.0, crop: [960, 560, 600], title: {at: [70, 90], width: 420}}
+  - {name: 3x4, size: [1080, 1440], t: 30.0, crop: [960, 560, 790], title: {at: [64, 64], width: 400}}
+landscape:
+  size: [1920, 1080]
+  title: {at: [110, 80], width: 400}
+  layout:
+    crop:
+      - [0.0,  [960, 540, 1920]]      # wide
+      - [12.0, [960, 540, 1920]]
+      - [12.0, [700, 620, 1100]]      # cut: closer on the fretting hand
+      - [24.0, [760, 600, 1250]]      # ...slowly widening
+      - [24.0, [960, 540, 1920]]      # cut back to wide
+vertical:
+  size: [1080, 1920]
+  title: {at: [90, 140], width: 480}
+  layout: solo
+  segments:
+    - {from: 12.0, to: 24.0, layout: split}
+layouts:
+  solo: {x: [[0, 900], [12, 760]], w: 600, bottom: 1078}
+  split:
+    background: [12, 12, 16]
+    panels:
+      - {at: [0, 0],   size: [1080, 956], x: 1150, y: 560, w: 700}    # neck
+      - {at: [0, 964], size: [1080, 956], x: 560, y: 700, w: 700}     # picking hand
