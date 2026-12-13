@@ -39,3 +39,24 @@ def test_camera_transform_and_truncated_frame(tmp_path: Path):
         from types import SimpleNamespace
         sunset.render(None, SimpleNamespace(display_size=(1280, 720)), 0, 53, None,
                       tmp_path, {}, print)
+
+
+def test_sdr_stream_colour(tmp_path: Path):
+    import json
+    import shutil
+    import subprocess
+    import wave
+
+    if not all(shutil.which(x) for x in ('ffmpeg', 'ffprobe')):
+        pytest.skip("requires ffmpeg and ffprobe")
+    clip, wav = tmp_path / 'test.mp4', tmp_path / 'test.wav'
+    with wave.open(str(wav), 'wb') as sound:
+        sound.setparams((2, 2, 48000, 0, 'NONE', ''))
+        sound.writeframes(bytes(48000 * 4 * 4))
+    with sunset.encoder(clip, (64, 36), wav, 4.) as encoder:
+        encoder.stdin.write(bytes(64 * 36 * 4 * 120))
+    assert encoder.returncode == 0
+    data = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+                                    '-show_streams', '-of', 'json', str(clip)])
+    stream = json.loads(data)['streams'][0]
+    assert all(stream[k] == 'bt709' for k in ('color_space', 'color_transfer', 'color_primaries'))

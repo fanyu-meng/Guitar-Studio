@@ -193,7 +193,8 @@ def encoder(path, size, wav, dur):
     from .video import ENCODE
     w, h = size
     filters = ("scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,"
-               f"format=yuv420p,fade=in:st=0:d=0.46,fade=out:st={dur-3.63:.5f}:d=2.91")
+               "format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,"
+               f"fade=in:st=0:d=0.46,fade=out:st={dur-3.63:.5f}:d=2.91")
     return sp.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba',
                      '-s', f'{w}x{h}', '-r', str(FPS), '-i', '-', '-i', str(wav),
                      '-vf', filters, '-map', '0:v', '-map', '1:a', '-map_metadata', '-1',
