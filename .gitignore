@@ -17,3 +17,18 @@ export/
 *.m4v
 *.mp3
 *.m4a
+
+# Local song folders and media (never committed)
+/黄昏/
+/I'm still standing/
+/media/
+*.RPP
+*.rpp-bak
+*.reapeaks
+*.mp3
+*.m4a
+*.m4v
+*.aiff
+*.flac
+*.jpg
+*.png

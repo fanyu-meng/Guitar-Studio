@@ -52,27 +52,52 @@ def caption_title(job: dict, cfg: dict) -> str:
                       artist_en=job.get("artist_en", job["artist"])).strip()
 
 
+def _words_upto(text: str, limit: int) -> str:
+    """text cut to `limit` characters at a word boundary (CJK text: anywhere)."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if " " in cut and not re.search(r"[一-鿿]", cut[-1] + text[limit:limit + 1]):
+        cut = cut[:cut.rfind(" ")]
+    return cut.strip(" -｜|")
+
+
+def _short_title(title: str, job: dict, limit: int) -> str:
+    """A title within `limit` characters: the whole one, else the part before ｜ / " - ",
+    else the song with 🎸, else the song cut at a word."""
+    if len(title) <= limit:
+        return title
+    for part in (title.split("｜")[0].strip(), title.split(" - ")[0].strip(), f"{job['song']}🎸", job["song"]):
+        if part and len(part) <= limit:
+            return part
+    return _words_upto(job["song"], limit)
+
+
 def posts(job: dict, cfg: dict) -> dict[str, dict]:
     locale = cfg.get("locale", "en")
     cap = job.get("caption") or {}
     title, body = caption_title(job, cfg), cap.get("body", "").strip()
     tags = hashtags(job, cfg)
     zh, en = tags["zh"], tags["en"]
+    # zh: an English line for YouTube search, unless the names already are English
+    english_already = (job.get("song_en", job["song"]) == job["song"]
+                       and job.get("artist_en", job["artist"]) == job["artist"])
     yt_title_extra = job.get("youtube_title_suffix") or (
         f" | {job['song_en']} - {job.get('artist_en', '')} Guitar Solo"
-        if job.get("song_en") and locale == "zh" else "")
+        if job.get("song_en") and locale == "zh" and not english_already else "")
     out = {}
 
     # 小红书: title <= 20 chars, <= 10 topics
     out["xiaohongshu"] = {
-        "title": title[:20],
+        "title": job.get("xiaohongshu_title") or _short_title(title, job, 20),
         "body": body,
         "topics": zh[:10],
     }
     # 视频号: description with inline #topics, short title 6-16 chars
     short = job.get("short_title") or re.sub(r"[^\w一-鿿 ]", " ", f"{job['song']} {job['artist']} 吉他solo")
     out["channels"] = {
-        "short_title": re.sub(r"\s+", " ", short).strip()[:16],
+        "short_title": _words_upto(short, 16),
         "description": f"{title}\n{body}\n\n{_hash_line(zh[:10])}".strip(),
     }
     # Bilibili: title <= 80, tags <= 10 (each <= 20 chars), 演奏 zone
@@ -91,8 +116,9 @@ def posts(job: dict, cfg: dict) -> dict[str, dict]:
         "title": yt_title,
         "description": "\n".join([
             *filter(None, [title, body, job.get("description_en", "")]), "",
-            _hash_line([*en[:2], *zh[:1]] if locale == "zh" else en[:3]),
-            _hash_line(zh[1:8] + en[2:8] if locale == "zh" else en[3:12]),
+            _hash_line(first := ([*en[:2], *zh[:1]] if locale == "zh" else en[:3])),
+            _hash_line([t for t in _dedupe(zh[1:8] + en[2:8] if locale == "zh" else en[3:12])
+                        if t.lower() not in {f.lower() for f in first}]),
         ]),
         "tags": _trim_yt_tags(yt_tags),
         "visibility": cfg["platforms"]["youtube"].get("visibility", "public"),

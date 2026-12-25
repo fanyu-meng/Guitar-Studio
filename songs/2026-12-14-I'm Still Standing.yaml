@@ -1,0 +1,31 @@
+# One file per video. `gcs make "songs/2026-12-14-I'm Still Standing.yaml"`
+song: I'm Still Standing
+artist: Elton John
+song_en: I'm Still Standing
+artist_en: Elton John
+
+rpp: "~/Documents/AIAgent_Playground/GuitarStudio/I'm still standing/I'm still standing.RPP"
+video: "~/Documents/AIAgent_Playground/GuitarStudio/I'm still standing/IMG_3027.mov"
+
+caption:
+  title: "I'm Still Standing - Elton John｜吉他🎸solo"
+  body: "Preparing for Christmas Party"
+
+description_en: "I'm Still Standing by Elton John, electric guitar solo cover."
+
+tags_extra: [埃尔顿约翰, 火箭人, 欧美经典老歌, 80年代金曲, 我依然屹立不倒, 老歌新弹, 燃, Telecaster]
+tags_extra_en: [Rocketman, 80sMusic, ClassicHits, PopRock, Telecaster]
+
+# Neither track name says "guitar": REAPER's unnamed Track 2 is the real take.
+tracks: {guitar: ["^Track 2$"]}
+sync_check: spectrum
+# The take sat 6.3 LU under the backing (-15.8 vs -9.5 LUFS): +5 dB puts the solo on top.
+mix: {guitar_db: 5.0}
+# Cover picked by the owner: ① poster. 41.8 s shows the whole Telecaster with the
+# Fender headstock; at 22.0 s both hands are close together for the portrait crop.
+cover:
+  style: poster
+  frames: {landscape: 41.8, portrait: 22.0}
+  focus: {portrait: 0.215}
+# 视频号 short title: 6-16 characters, no apostrophes.
+short_title: "Still Standing吉他"

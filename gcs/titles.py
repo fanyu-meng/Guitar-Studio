@@ -67,11 +67,29 @@ def _shadow(layer: Image.Image, radius: int, opacity: float) -> Image.Image:
     return sh
 
 
+def _fit(draw, text, font, spacing, max_w):
+    """The font, shrunk just enough that text (with its letter spacing) is at most max_w wide."""
+    tw = _spaced_width(draw, text, font, spacing)
+    if tw <= max_w or not hasattr(font, "font_variant"):
+        return font
+    size = max(8, int(font.size * max_w / tw))
+    f = font.font_variant(size=size)
+    while size > 8 and _spaced_width(draw, text, f, spacing) > max_w:
+        size -= 1
+        f = font.font_variant(size=size)
+    return f
+
+
 def _text_block(size, lines, anchor="lc", margin=(0.07, 0.12), shadow=True):
-    """lines: list of (text, font, rgba, letter_spacing, gap_after_px)."""
+    """lines: list of (text, font, rgba, letter_spacing, gap_after_px).
+
+    A line wider than the frame minus the side margins is set smaller (long
+    titles such as "I'm Still Standing"), the others keep their size."""
     w, h = size
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
+    max_w = w * (1 - 2 * margin[0])
+    lines = [(t, _fit(d, t, f, sp, max_w), fill, sp, gap) for t, f, fill, sp, gap in lines]
     heights = [ln[1].getbbox("黄Ag")[3] for ln in lines]
     total = sum(heights) + sum(ln[4] for ln in lines[:-1])
     if anchor.endswith("b"):

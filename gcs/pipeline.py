@@ -13,7 +13,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
-from . import audio, master, meta, rpp, sync, titles, video
+from . import audio, covers, master, meta, rpp, sync, titles, video
 
 REPO = Path(__file__).resolve().parent.parent
 VIDEO_EXT = (".mov", ".mp4", ".m4v")
@@ -134,7 +134,8 @@ def log(msg: str):
 # --------------------------------------------------------------------------
 
 def reaper_render(project: rpp.Project, cfg: dict, out_dir: Path, guitar, fade: audio.Fade | None,
-                  apply_fade_to_guitar: bool) -> Path:
+                  apply_fade_to_guitar: bool, guitar_volume: float = 1.0,
+                  master_volume: float = 1.0) -> Path:
     binary = Path(cfg["reaper"]["binary"])
     if not binary.exists():
         raise FileNotFoundError(f"REAPER not found at {binary}")
@@ -143,7 +144,8 @@ def reaper_render(project: rpp.Project, cfg: dict, out_dir: Path, guitar, fade: 
     target.unlink(missing_ok=True)
     tmp_rpp = project.path.with_name(project.path.stem + ".gcs-render.RPP")
     pts = fade.envelope_points(floor_db=cfg["fade"]["floor_db"]) if (fade and apply_fade_to_guitar) else None
-    rpp.write_render_copy(project, tmp_rpp, out_dir, name, guitar_tracks=guitar, guitar_gain=pts)
+    rpp.write_render_copy(project, tmp_rpp, out_dir, name, guitar_tracks=guitar, guitar_gain=pts,
+                          guitar_volume=guitar_volume, master_volume=master_volume)
     log(f"rendering with REAPER ({tmp_rpp.name}) ...")
     try:
         subprocess.run([str(binary), *cfg["reaper"]["args"], str(tmp_rpp)],
@@ -182,7 +184,11 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
 
     # ---- analysis stems (raw media, no FX) ----------------------------------
     sr = audio.SR
-    g_dry = audio.mix_tracks(project, guitar, sr)
+    mcfg = cfg.get("mix") or {}
+    g_vol = 10 ** (float(mcfg.get("guitar_db", 0.0)) / 20)
+    g_dry = audio.mix_tracks(project, guitar, sr) * np.float32(g_vol)
+    if g_vol != 1.0:
+        log(f"guitar {float(mcfg['guitar_db']):+.1f} dB against the project's balance")
     b_dry = audio.mix_tracks(project, backing, sr) if backing else np.zeros_like(g_dry)
 
     # ---- fade -------------------------------------------------------------------
@@ -229,8 +235,24 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
         mix = (g_faded + b_dry) if follow else (g_dry + b_dry) * fade.gain_at(t)[:, None].astype(np.float32)
         source = "stems"
     elif not no_reaper and Path(cfg["reaper"]["binary"]).exists():
-        wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow)
-        mix = audio.load(wav, sr)
+        # REAPER writes fixed-point WAV: whatever goes over 0 dBFS is cut off for good.
+        # Turn the master down so the raw-media sum peaks at mix.render_peak_db (mastering
+        # brings the loudness back), and render again if plugins still pushed it to full scale.
+        est = float(np.abs(g_faded + b_dry if follow else g_dry + b_dry).max()) or 1.0
+        target = float(mcfg.get("render_peak_db", -6.0))
+        m_vol = min(1.0, 10 ** (target / 20) / est)
+        for attempt in range(3):
+            wav = reaper_render(project, cfg, work, guitar, fade, apply_fade_to_guitar=follow,
+                                guitar_volume=g_vol, master_volume=m_vol)
+            mix = audio.load(wav, sr)
+            peak = float(np.abs(mix).max())
+            log(f"REAPER render: master {20 * np.log10(m_vol):+.1f} dB, peak {20 * np.log10(peak + 1e-12):.1f} dBFS")
+            if peak < 10 ** (-0.1 / 20):
+                break
+            if attempt == 2:
+                raise RuntimeError("REAPER render still clips with 24 dB of headroom; check the project's FX")
+            log("!! render reached full scale (plugins add gain): re-rendering 12 dB lower")
+            m_vol *= 10 ** (-12 / 20)
         # safety: make sure the render starts at project t=0
         ref = g_faded + b_dry
         n = min(len(mix), len(ref), 60 * sr)
@@ -251,6 +273,9 @@ def make(job_path: str | Path, no_reaper: bool = False, mix_file: str | None = N
     mix = mix[s0: s0 + int(dur * sr)]
     if len(mix) < int(dur * sr):
         mix = np.vstack([mix, np.zeros((int(dur * sr) - len(mix), 2), np.float32)])
+    peak = float(np.abs(mix).max())
+    if peak > 10 ** (-1 / 20):           # keep the 24-bit intermediate below full scale
+        mix = mix * np.float32(10 ** (-1 / 20) / peak)
     raw_wav = work / "mix_trimmed.wav"
     audio.save_wav(raw_wav, mix, sr)
 
@@ -366,27 +391,38 @@ def default_videos(vpath, info, v_offset, dur, mastered, out, job, cfg, start, f
     variants = vcfg["variants"]
     lw, lh = variants["landscape"]
     vw, vh = variants["vertical"]
+    style = (cfg.get("cover") or {}).get("style", "poster")
+    styled = style in covers.VIDEO_TITLE_STYLES      # titles in the cover's typography
     title_png = work / "title_landscape.png"
-    titles.title_overlay((lw, lh), song, subtitle, fonts).save(title_png)
+    (covers.title_overlay(style, (lw, lh), song, artist) if styled
+     else titles.title_overlay((lw, lh), song, subtitle, fonts)).save(title_png)
 
     dw, dh = info.display_size
     fg_h = int(round(vw * dh / dw / 2)) * 2
     top = (vh - fg_h) // 2
     header_png = work / "title_vertical.png"
-    titles.vertical_header((vw, vh), top, song, subtitle, fonts).save(header_png)
+    (covers.vertical_header(style, (vw, vh), top, song, artist) if styled
+     else titles.vertical_header((vw, vh), top, song, subtitle, fonts)).save(header_png)
 
-    # cover frame: sharpest frame in the second half (the solo), never the faded end
+    # cover frames: given in project seconds, else the sharpest frame in the second
+    # half (the solo), never the faded end. Covers show the song and the artist only.
+    ccfg = cfg.get("cover") or {}
+    frames_t = ccfg.get("frames") or {}
     lo = v_offset + 0.35 * dur
     hi = v_offset + (fade.start - start if fade.start - start > 0.5 * dur else 0.8 * dur)
     tf = video.best_frame_time(vpath, info, max(lo, 0), min(hi, info.duration - 0.5))
-    frame_jpg = work / "cover_frame.jpg"
-    video.grab_frame(vpath, info, tf, frame_jpg, vcfg)
-    frame = Image.open(frame_jpg)
-    tagline = job.get("cover_tagline", job["caption"].get("body", ""))
-    for nm, size in [("cover_16x9.jpg", (1920, 1080)), ("cover_3x4.jpg", (1080, 1440)),
-                     ("cover_9x16.jpg", (1080, 1920))]:
-        titles.cover(frame, size, song, subtitle, tagline, fonts).save(out / nm, quality=93)
-    log(f"covers written (frame at video t={tf:.1f}s)")
+    shots = {}
+    for kind in ("landscape", "portrait"):
+        t = frames_t.get(kind)
+        vt = tf if t is None else v_offset + float(t) - start
+        frame_jpg = work / f"cover_frame_{kind}.jpg"
+        video.grab_frame(vpath, info, vt, frame_jpg, vcfg)
+        shots[kind] = (Image.open(frame_jpg), vt)
+    focus = float((ccfg.get("focus") or {}).get("portrait", 0.5))
+    for nm, im in covers.render(style, shots["landscape"][0], shots["portrait"][0], song, artist, focus).items():
+        im.save(out / nm, quality=93)
+    log(f"covers written: style {style}, frames at video t={shots['landscape'][1]:.1f}s / "
+        f"{shots['portrait'][1]:.1f}s")
 
     # ---- video renders -----------------------------------------------------------
     base = f"{song}-{artist}"

@@ -40,3 +40,15 @@ for the full picture. The owner writes in Chinese; reply in Chinese.
   成片和封面在送审前检查并去除 GPS 位置信息。
 - Don't commit media, exports, `config/local.yaml` or anything under `~/.gcs`.
 - Run `pytest -q` after code changes.
+
+## 做过几首歌之后总结的规律
+
+- **录音时**：把吉他轨命名为 `吉他` / `guitar`；没命名时要在 song yaml 里写 `tracks.guitar`。
+- **素材位置**：伴奏和录音存进歌曲自己的工程文件夹（REAPER 保存时勾选复制媒体），换电脑才不丢音轨。
+- **同步**：默认对不上或没有干净 DI 时，用 `sync_check: spectrum` 复核。
+- **音量**：吉他明显小于伴奏时用 `mix.guitar_db` 提升（《I'm Still Standing》用了 +5 dB）。
+- **封面**：只放歌名和歌手；帧和裁剪位置在 `cover.frames`、`cover.focus` 里指定。
+- **发布**：超过 50 MB 的视频要让 Playwright 按本机文件路径上传；小红书可能跳到国际版 rednote.com；
+  视频号短标题 6–16 个字符，不能带撇号。
+- **仓库**：只存代码、配方和规则。视频、音频、工程文件、导出和账号都不提交。
+- **单一副本**：只保留这一个 clone，改完当天提交推送，避免多处各改各的。

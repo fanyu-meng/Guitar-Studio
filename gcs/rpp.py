@@ -289,12 +289,15 @@ def write_render_copy(project: Project, out_rpp: Path, render_dir: Path, render_
                       guitar_tracks: list[Track] | None = None,
                       guitar_gain: list[tuple[float, float]] | None = None,
                       mute_tracks: list[Track] | None = None,
-                      srate: int = 48000) -> Path:
+                      srate: int = 48000, guitar_volume: float = 1.0,
+                      master_volume: float = 1.0) -> Path:
     """Write a copy of the project that renders the whole project to WAV.
 
     The copy must live next to the original so relative media paths resolve.
     `guitar_gain` (time, linear gain) is written as an extra volume envelope on
     each guitar track (replacing an existing post-FX volume envelope).
+    `guitar_volume` scales the guitar tracks' fader, `master_volume` the master
+    fader (headroom, so the fixed-point render file never clips).
     """
     root = parse(project.text)
     tracks = root.nodes("TRACK")
@@ -303,6 +306,16 @@ def write_render_copy(project: Project, out_rpp: Path, render_dir: Path, render_
         ms = n.get("MUTESOLO") or ["0", "0", "0"]
         ms[0] = "1"
         n.set_line("MUTESOLO", " ".join(ms))
+    if guitar_volume != 1.0:
+        for tr in guitar_tracks or []:
+            n = tracks[tr.index]
+            vp = n.get("VOLPAN") or ["1", "0", "-1", "-1", "1"]
+            vp[0] = f"{_f(vp, 0, 1.0) * guitar_volume:.8f}"
+            n.set_line("VOLPAN", " ".join(vp))
+    if master_volume != 1.0:
+        mv = root.get("MASTER_VOLUME") or ["1", "0", "-1", "-1", "1"]
+        mv[0] = f"{_f(mv, 0, 1.0) * master_volume:.8f}"
+        root.set_line("MASTER_VOLUME", " ".join(mv))
     if guitar_gain:
         for tr in guitar_tracks or []:
             n = tracks[tr.index]

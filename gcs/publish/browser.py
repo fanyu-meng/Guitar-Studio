@@ -57,6 +57,8 @@ def connect(bcfg: dict):
     from playwright.sync_api import sync_playwright
     url = start_chrome(bcfg)
     pw = sync_playwright().start()
-    browser = pw.chromium.connect_over_cdp(url)
+    # is_local: Chrome runs on this machine, so uploads pass file paths instead of
+    # streaming bytes (which Playwright refuses above 50 MB, i.e. for most 16:9 videos).
+    browser = pw.chromium.connect_over_cdp(url, is_local=True)
     ctx = browser.contexts[0] if browser.contexts else browser.new_context()
     return pw, browser, ctx

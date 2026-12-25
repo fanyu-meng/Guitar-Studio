@@ -150,7 +150,7 @@ def render_vertical(src: Path, info: VideoInfo, offset: float, dur: float, audio
 
 def _run(inputs, fc, dur, out):
     cmd = ["ffmpeg", "-v", "error", "-stats", "-y", *inputs, "-filter_complex", fc,
-           "-map", "[v]", "-map", "1:a", "-t", f"{dur:.3f}", *ENCODE, str(out)]
+           "-map", "[v]", "-map", "1:a", "-map_metadata", "-1", "-t", f"{dur:.3f}", *ENCODE, str(out)]
     subprocess.run(cmd, check=True)
 
 
@@ -160,7 +160,7 @@ def grab_frame(src: Path, info: VideoInfo, t: float, out: Path, vcfg: dict):
     if enh:
         vf += "," + enh
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(src),
-                    "-frames:v", "1", "-vf", vf, "-q:v", "2", str(out)], check=True)
+                    "-frames:v", "1", "-vf", vf, "-map_metadata", "-1", "-q:v", "2", str(out)], check=True)
 
 
 def best_frame_time(src: Path, info: VideoInfo, start: float, end: float, n: int = 12) -> float:

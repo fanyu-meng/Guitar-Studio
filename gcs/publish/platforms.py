@@ -18,6 +18,7 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 class AccountMismatch(RuntimeError):
@@ -26,6 +27,11 @@ class AccountMismatch(RuntimeError):
 
 def norm(s: str | None) -> str:
     return re.sub(r"[\s@_\-·]", "", (s or "")).lower()
+
+
+def goto(page, url):
+    """Open url; don't wait for every tracker to finish ('load' can take > 30 s on rednote)."""
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
 
 
 def first(page, selectors, timeout=15000):
@@ -89,7 +95,7 @@ class Uploader:
                 raise TimeoutError("login timed out")
             page.wait_for_timeout(2000)
             if self.upload_url not in page.url and not any(m in page.url for m in self.login_markers):
-                page.goto(self.upload_url)
+                goto(page, self.upload_url)
 
     def logged_in(self, page) -> bool:
         return True
@@ -103,7 +109,7 @@ class Uploader:
         if found is None:
             # fallback: the expected name must be visible on the creator home page
             if self.home_url:
-                page.goto(self.home_url)
+                goto(page, self.home_url)
                 page.wait_for_timeout(4000)
             body = page.inner_text("body")
             if norm(self.expected) in norm(body):
@@ -115,7 +121,7 @@ class Uploader:
     # -- flow ------------------------------------------------------------------
     def run(self, submit: bool, check_only: bool = False) -> str:
         page = self.ctx.new_page()
-        page.goto(self.upload_url)
+        goto(page, self.upload_url)
         page.wait_for_load_state("domcontentloaded")
         self.wait_login(page)
         self.verify_account(page)
@@ -123,7 +129,7 @@ class Uploader:
             page.close()
             return "account-ok"
         if self.upload_url not in page.url:
-            page.goto(self.upload_url)
+            goto(page, self.upload_url)
             page.wait_for_load_state("domcontentloaded")
         self.fill(page)
         if not submit:
@@ -202,7 +208,7 @@ class YouTube(Uploader):
 
     def account(self, page):
         if "studio.youtube.com" not in page.url:
-            page.goto(self.home_url)
+            goto(page, self.home_url)
         try:
             name = page.locator("#entity-name").first.inner_text(timeout=15000).strip()
         except Exception:
@@ -223,7 +229,7 @@ class YouTube(Uploader):
     def fill(self, page):
         p = self.post
         if "studio.youtube.com" not in page.url or "upload" not in page.url:
-            page.goto(self.upload_url)
+            goto(page, self.upload_url)
         page.locator("input[type=file]").first.set_input_files(str(self.video))
         self.log(f"uploading {self.video.name}")
         title = first(page, ["#title-textarea #textbox", "ytcp-social-suggestions-textbox#title-textarea div#textbox"], 120000)
@@ -261,18 +267,47 @@ class YouTube(Uploader):
 # ---------------------------------------------------------------------------
 class Xiaohongshu(Uploader):
     name, label = "xiaohongshu", "小红书"
-    upload_url = "https://creator.xiaohongshu.com/publish/publish?source=official"
-    home_url = "https://creator.xiaohongshu.com/new/home"
+    # Same accounts on both: logins from abroad often land on the international rednote.com.
+    hosts = ("creator.xiaohongshu.com", "creator.rednote.com")
+    upload_path, home_path = "/publish/publish?source=official", "/new/home"
+    upload_url = "https://creator.xiaohongshu.com" + upload_path
+    home_url = "https://creator.xiaohongshu.com" + home_path
 
     def account(self, page):
-        for url in ("https://creator.xiaohongshu.com/api/galaxy/creator/home/personal_info",
-                    "https://creator.xiaohongshu.com/api/galaxy/user/info"):
-            j = fetch_json(page, url)
-            d = (j or {}).get("data") or {}
+        host = urlparse(page.url).netloc or self.hosts[0]
+        for path in ("/api/galaxy/creator/home/personal_info", "/api/galaxy/user/info"):
+            j = fetch_json(page, f"https://{host}{path}")
+            d = j.get("data") if isinstance(j, dict) else None
+            if not isinstance(d, dict):     # logged out: data is an error id string
+                continue
             for k in ("name", "nickname", "userName"):
                 if d.get(k):
                     return d[k]
         return None
+
+    def use_host(self, host):
+        self.upload_url = f"https://{host}{self.upload_path}"
+        self.home_url = f"https://{host}{self.home_path}"
+
+    def pick_host(self):
+        """Upload on whichever creator site the account is logged in on."""
+        page = self.ctx.new_page()
+        try:
+            for host in self.hosts:
+                goto(page, f"https://{host}{self.home_path}")
+                page.wait_for_load_state("domcontentloaded")
+                page.wait_for_timeout(1500)
+                if self.account(page):
+                    self.use_host(host)
+                    self.log(f"logged in on {host}")
+                    return host
+        finally:
+            page.close()
+        return None
+
+    def run(self, submit, check_only=False):
+        self.pick_host()
+        return super().run(submit, check_only)
 
     def fill(self, page):
         p = self.post
@@ -320,7 +355,7 @@ class Channels(Uploader):
 
     def account(self, page):
         if "/platform" not in page.url:
-            page.goto(self.home_url)
+            goto(page, self.home_url)
         try:
             return page.locator(".finder-nickname, .account-info .name, [class*=nickname]").first.inner_text(
                 timeout=15000).strip()
@@ -356,6 +391,17 @@ class Channels(Uploader):
 
 
 # ---------------------------------------------------------------------------
+# The logged-in user's sidebar link: <a href="/<username>/"> with the avatar and a "Profile" label.
+PROFILE_LINK_JS = """() => {
+  const links = [...document.querySelectorAll('a[href]')]
+    .filter(a => /^\\/[A-Za-z0-9._]+\\/$/.test(a.getAttribute('href')) && a.querySelector('img'));
+  const labelled = links.find(a => [...a.querySelectorAll('span')]
+    .some(s => ['Profile', '主页', '个人主页'].includes(s.innerText.trim())));
+  const a = labelled || links.find(a => /profile picture|头像/.test(a.querySelector('img').alt || ''));
+  return a ? a.getAttribute('href').slice(1, -1) : null;
+}"""
+
+
 class Instagram(Uploader):
     name, label = "instagram", "Instagram"
     upload_url = "https://www.instagram.com/"
@@ -364,9 +410,13 @@ class Instagram(Uploader):
     def account(self, page):
         j = fetch_json(page, "https://www.instagram.com/api/v1/accounts/current_user/?edit=true",
                        {"X-IG-App-ID": "936619743392459"})
-        if j and j.get("user"):
+        if isinstance(j, dict) and j.get("user"):
             return j["user"].get("username")
-        return None
+        # the API now often answers with the HTML app: read the sidebar's own profile link instead
+        try:
+            return page.evaluate(PROFILE_LINK_JS)
+        except Exception:
+            return None
 
     def logged_in(self, page):
         return "accounts/login" not in page.url and bool(self.account(page))

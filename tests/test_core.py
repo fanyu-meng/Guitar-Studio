@@ -77,6 +77,18 @@ def test_render_copy_roundtrip(tmp_path):
     assert len(pr2.tracks[0].items) == 1
 
 
+def test_render_copy_guitar_and_master_volume(tmp_path):
+    p = tmp_path / "x.RPP"
+    p.write_text(RPP)
+    pr = rpp.Project(p)
+    out = rpp.write_render_copy(pr, tmp_path / "y.RPP", tmp_path / "r", "mix", guitar_tracks=[pr.tracks[1]],
+                                guitar_volume=2.0, master_volume=0.5)
+    pr2 = rpp.Project(out)
+    assert pr2.tracks[1].volume == pytest.approx(2 * pr.tracks[1].volume)
+    assert pr2.tracks[0].volume == pytest.approx(pr.tracks[0].volume)      # backing untouched
+    assert float(pr2.root.get("MASTER_VOLUME")[0]) == pytest.approx(0.5)
+
+
 def _song(seconds=40, fade=(28.0, 34.0)):
     t = np.arange(int(seconds * SR)) / SR
     x = 0.2 * np.sin(2 * np.pi * 220 * t) * (1 + 0.3 * np.sin(2 * np.pi * 2 * t))
@@ -136,6 +148,22 @@ def test_posts_limits():
     assert len(p["bilibili"]["tags"]) <= 10
     assert len(p["youtube"]["title"]) <= 100
     assert p["instagram"]["caption"].count("#") <= 30
+
+
+def test_posts_english_song_in_chinese_locale():
+    job = {"song": "I'm Still Standing", "artist": "Elton John", "song_en": "I'm Still Standing",
+           "artist_en": "Elton John", "caption": {"title": "I'm Still Standing - Elton John｜吉他🎸solo"},
+           "short_title": "Still Standing吉他"}
+    cfg = {"hashtags": {"base_zh": ["电吉他"], "base_en": ["electricguitar", "guitarsolo"]},
+           "platforms": {"bilibili": {}, "youtube": {}}, "locale": "zh"}
+    p = meta.posts(job, cfg)
+    assert p["youtube"]["title"] == "I'm Still Standing - Elton John｜吉他🎸solo"     # no English repeat
+    assert p["xiaohongshu"]["title"] == "I'm Still Standing"                         # not cut mid-title
+    assert p["channels"]["short_title"] == "Still Standing吉他"
+    tags = [w for w in p["youtube"]["description"].split() if w.startswith("#")]
+    assert len(tags) == len({t.lower() for t in tags})                                # no repeated hashtags
+    job.pop("short_title")
+    assert meta.posts(job, cfg)["channels"]["short_title"] == "I m Still"             # whole words only
 
 
 def test_posts_english_locale_without_caption():
